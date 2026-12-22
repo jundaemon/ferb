@@ -1,8 +1,11 @@
 from collections.abc import Callable
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 from jax import random
+
+from ferb.util import MAX_ANS_LEN, MAX_QN_LEN
 
 
 def init_linear(
@@ -95,3 +98,39 @@ def ffnn_forward(
         X = dropout_forward(X, p, key)
 
     return X
+
+
+def init_embedding(
+    num_embeddings: int, embedding_dim: int, key: jax.Array
+) -> jax.Array:
+    return random.normal(key, shape=(num_embeddings, embedding_dim))
+
+
+def forward_embedding(X: jax.Array, embedding_table: jax.Array) -> jax.Array:
+    return embedding_table[X]
+
+
+_INPUT_POSITIONS = jnp.arange(MAX_QN_LEN, dtype=jnp.uint8)
+_OUTPUT_POSITIONS = jnp.arange(MAX_ANS_LEN, dtype=jnp.uint8)
+
+
+def forward(qns: jax.Array, ans: jax.Array, params: dict[str, Any]) -> jax.Array:
+    input_token_embeddings = forward_embedding(
+        qns,
+        params["input_token_embedding"],
+    )  # shape (batch_size, max_qn_len, embedding_dim)
+    input_positional_embeddings = forward_embedding(
+        _INPUT_POSITIONS,
+        params["input_positional_embedding"],
+    )  # shape (max_qn_len, embedding_dim)
+    input_residual_stream = input_token_embeddings + input_positional_embeddings
+
+    output_token_embeddings = forward_embedding(
+        ans,
+        params["output_token_embedding"],
+    )  # shape (batch_size, max_ans_len, embedding_dim)
+    output_positional_embeddings = forward_embedding(
+        _OUTPUT_POSITIONS,
+        params["output_positional_embedding"],
+    )  # shape (max_ans_len, embedding_dim)
+    output_residual_stream = output_token_embeddings + output_positional_embeddings

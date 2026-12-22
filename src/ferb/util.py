@@ -56,23 +56,23 @@ def load_batch_from_file(
                 pad(encoded, pad_to=MAX_ANS_LEN) for encoded in encoded_ans
             )
 
-            X = np.array(padded_qns, dtype=np.uint8)
-            y = np.array(padded_ans, dtype=np.uint8)
+            np_qns = np.array(padded_qns, dtype=np.uint8)
+            np_ans = np.array(padded_ans, dtype=np.uint8)
 
-            yield (X, y)
+            yield (np_qns, np_ans)
 
 
 def concat_and_shuffle_batch(
     *args: tuple[NDArray[np.uint8], NDArray[np.uint8]], rng: random.Generator
 ) -> tuple[NDArray[np.uint8], NDArray[np.uint8]]:
-    X = tuple(pair[0] for pair in args)
-    y = tuple(pair[1] for pair in args)
+    qns = tuple(pair[0] for pair in args)
+    ans = tuple(pair[1] for pair in args)
 
-    X_concatenated = np.concat(X)
-    y_concatenated = np.concat(y)
+    qns_concatenated = np.concat(qns)
+    ans_concatenated = np.concat(ans)
 
-    shuffled_indices = rng.permutation(len(X_concatenated))
-    X_shuffled = X_concatenated[shuffled_indices]
-    y_shuffled = y_concatenated[shuffled_indices]
+    shuffled_indices = rng.permutation(len(qns_concatenated))
+    qns_shuffled = qns_concatenated[shuffled_indices]
+    ans_shuffled = ans_concatenated[shuffled_indices]
 
-    return X_shuffled, y_shuffled
+    return qns_shuffled, ans_shuffled
