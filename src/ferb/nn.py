@@ -184,17 +184,20 @@ def forward_scaled_dot_product_attention(
     query_weights = params["query_weights"]
     value_weights = params["value_weights"]
 
-    keys = X @ key_weights.mT  # feature vector representing what each token contains
+    keys = X @ key_weights.T  # feature vector representing what each token contains
     queries = X @ query_weights.T  # feature vector representing what each token is looking for in other tokens
     values = X @ value_weights.T  # feature vector representing what each token conveys when other tokens pay attention to it
 
     _, block_size, head_size = keys.shape
-    attention = queries @ keys.T
+    attention = queries @ keys.mT
     attention /= math.sqrt(head_size)
     if mask:  # since this would only be true in decoder blocks, i would only need truncated max_ans_len trils
         attention = jnp.where(MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, attention)
     attention = jax.nn.softmax(attention, axis=-1)
     attention @= values
+
+    # if there was a mask, attention before the final matmul is a representation of how much weight each token puts on itself and past tokens
+    # if there wasn't a mask, attention before the final matmul is a representation of how much weight each token puts on itself and every other token in the sequence
 
     return attention
 # fmt: on
