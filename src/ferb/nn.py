@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from ferb.util import MAX_ANS_LEN, MAX_QN_LEN
+from ferb import INPUT_POSITIONS, MAX_ANS_LEN_TRIL, OUTPUT_POSITIONS
 
 
 def init_linear(
@@ -72,7 +72,7 @@ def init_ffnn(
 
 
 @jax.jit(static_argnames=("activations", "dropout_ps"))
-def ffnn_forward(
+def ffnn_forward(  # do assertions for various states before calling this function
     X: jax.Array,
     layer_params: tuple[tuple[jax.Array, jax.Array], ...],
     activations: tuple[Callable[[jax.Array], jax.Array], ...] | None = None,
@@ -110,8 +110,60 @@ def forward_embedding(X: jax.Array, embedding_table: jax.Array) -> jax.Array:
     return embedding_table[X]
 
 
-_INPUT_POSITIONS = jnp.arange(MAX_QN_LEN, dtype=jnp.uint8)
-_OUTPUT_POSITIONS = jnp.arange(MAX_ANS_LEN, dtype=jnp.uint8)
+def init_layer_norm_1d(normalized_shape: int) -> tuple[jax.Array, jax.Array]:
+    gamma = jnp.ones(normalized_shape)
+    beta = jnp.zeros(normalized_shape)
+    return gamma, beta
+
+
+def forward_layer_norm_1d(
+    X: jax.Array, gamma: jax.Array, beta: jax.Array, eps: float = 1e-5
+) -> jax.Array:
+    mean = jnp.mean(X, axis=-1, keepdims=True)
+    var = jnp.var(X, axis=-1, keepdims=True)
+    return (X - mean) / jnp.sqrt(var + eps) * gamma + beta
+
+
+def init_scaled_dot_product_attention(
+    embedding_dim: int, head_size: int, key: jax.Array
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    bound = jnp.sqrt(6 / embedding_dim)
+    KW_key, QW_key, VW_key = random.split(key, 3)
+
+    KW = random.uniform(
+        KW_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
+    )
+    QW = random.uniform(
+        QW_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
+    )
+    VW = random.uniform(
+        VW_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
+    )
+
+    return KW, QW, VW
+
+
+# fmt: off
+@jax.jit(static_argnames=("mask",))
+def forward_scaled_dot_product_attention(
+    X: jax.Array,
+    KW: jax.Array,
+    QW: jax.Array,
+    VW: jax.Array,
+    mask: bool = False,  # will only be true in decoder blocks
+) -> jax.Array:
+    K = X @ KW.T  # feature vector representing what each token contains
+    Q = X @ QW.T  # feature vector representing what each token is looking for in other tokens
+    V = X @ VW.T  # feature vector representing what each token conveys when other tokens pay attention to it
+
+    _, block_size, head_size = K.shape
+    A = Q @ K.T
+    A = A / jnp.sqrt(head_size)
+    if mask:  # since this would only be true in decoder blocks, i would only need truncated max_ans_len trils
+        A = jnp.where(MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, A)
+    A = jax.nn.softmax(A, axis=-1)
+    return A @ V
+# fmt: on
 
 
 def forward(qns: jax.Array, ans: jax.Array, params: dict[str, Any]) -> jax.Array:
@@ -120,7 +172,7 @@ def forward(qns: jax.Array, ans: jax.Array, params: dict[str, Any]) -> jax.Array
         params["input_token_embedding"],
     )  # shape (batch_size, max_qn_len, embedding_dim)
     input_positional_embeddings = forward_embedding(
-        _INPUT_POSITIONS,
+        INPUT_POSITIONS,
         params["input_positional_embedding"],
     )  # shape (max_qn_len, embedding_dim)
     input_residual_stream = input_token_embeddings + input_positional_embeddings
@@ -130,7 +182,7 @@ def forward(qns: jax.Array, ans: jax.Array, params: dict[str, Any]) -> jax.Array
         params["output_token_embedding"],
     )  # shape (batch_size, max_ans_len, embedding_dim)
     output_positional_embeddings = forward_embedding(
-        _OUTPUT_POSITIONS,
+        OUTPUT_POSITIONS,
         params["output_positional_embedding"],
     )  # shape (max_ans_len, embedding_dim)
     output_residual_stream = output_token_embeddings + output_positional_embeddings
