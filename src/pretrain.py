@@ -4,17 +4,11 @@ import numpy as np
 
 from ferb import (
     BATCH_SIZE,
-    DATASET_DIR,
     EMBEDDING_DIM,
-    EPOCHS,
     MAX_ANS_LEN,
     MAX_QN_LEN,
     PER_FILE_BATCH_SIZE,
     SEED,
-    TOPIC_CHOICE,
-    TRAIN_EASY_DIR,
-    TRAIN_HARD_DIR,
-    TRAIN_MEDIUM_DIR,
     VOCAB_SIZE,
 )
 from ferb.nn import forward, init_embedding
@@ -29,34 +23,34 @@ if __name__ == "__main__":
     ) = jax.random.split(jax.random.PRNGKey(SEED), 4)
 
     params = {
-        "input_token_embedding": init_embedding(
+        "input_token_embedding_table": init_embedding(
             VOCAB_SIZE, EMBEDDING_DIM, input_token_embedding_key
         ),
-        "input_positional_embedding": init_embedding(
+        "input_positional_embedding_table": init_embedding(
             MAX_QN_LEN, EMBEDDING_DIM, input_positional_embedding_key
         ),
-        "output_token_embedding": init_embedding(
+        "output_token_embedding_table": init_embedding(
             VOCAB_SIZE, EMBEDDING_DIM, output_token_embedding_key
         ),
-        "output_positional_embedding": init_embedding(
+        "output_positional_embedding_table": init_embedding(
             MAX_ANS_LEN, EMBEDDING_DIM, output_positional_embedding_key
         ),
     }
 
     shuffle_rng = np.random.default_rng(SEED)
-    for epoch in range(EPOCHS):
+    for epoch in range(5_000):
         for i, (easy_batch, medium_batch, hard_batch) in enumerate(
             zip(
                 load_batch_from_file(
-                    f"{DATASET_DIR}/{TRAIN_EASY_DIR}/{TOPIC_CHOICE}",
+                    "mathematics_dataset-v1.0/train-easy/calculus__differentiate.txt",
                     PER_FILE_BATCH_SIZE,
                 ),
                 load_batch_from_file(
-                    f"{DATASET_DIR}/{TRAIN_MEDIUM_DIR}/{TOPIC_CHOICE}",
+                    "mathematics_dataset-v1.0/train-medium/calculus__differentiate.txt",
                     PER_FILE_BATCH_SIZE,
                 ),
                 load_batch_from_file(
-                    f"{DATASET_DIR}/{TRAIN_HARD_DIR}/{TOPIC_CHOICE}",
+                    "mathematics_dataset-v1.0/train-hard/calculus__differentiate.txt",
                     PER_FILE_BATCH_SIZE,
                 ),
             )
@@ -81,4 +75,6 @@ if __name__ == "__main__":
             qns = jnp.array(qns)  # uncommited data on default device
             ans = jnp.array(ans)
 
-            forward(qns, ans, params)
+            forward(params, qns, ans)
+            break
+        break

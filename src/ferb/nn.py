@@ -1,3 +1,4 @@
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -10,39 +11,44 @@ from ferb import INPUT_POSITIONS, MAX_ANS_LEN_TRIL, OUTPUT_POSITIONS
 
 def init_linear(
     in_features: int, out_features: int, key: jax.Array
-) -> tuple[jax.Array, jax.Array]:
+) -> dict[str, jax.Array]:
     # bound for He uniform distribution in fan in mode
-    W_bound = jnp.sqrt(6 / in_features)
+    weights_bound = math.sqrt(6 / in_features)
     # bound for LeCun uniform distribution
-    b_bound = 1 / jnp.sqrt(in_features)
+    bias_bound = 1 / math.sqrt(in_features)
+    weights_key, bias_key = random.split(key, 2)
 
-    W_key, b_key = random.split(key, 2)
-    W = random.uniform(
-        W_key,
+    weights = random.uniform(
+        weights_key,
         shape=(out_features, in_features),
-        minval=-W_bound,
-        maxval=W_bound,
+        minval=-weights_bound,
+        maxval=weights_bound,
     )
-    b = random.uniform(
-        b_key,
+    bias = random.uniform(
+        bias_key,
         shape=(out_features,),
-        minval=-b_bound,
-        maxval=b_bound,
+        minval=-bias_bound,
+        maxval=bias_bound,
     )
+    params = {"weights": weights, "bias": bias}
 
-    return W, b
-
-
-def linear_forward(X: jax.Array, W: jax.Array, b: jax.Array) -> jax.Array:
-    return X @ W.T + b
+    return params
 
 
-def placeholder_forward(X: jax.Array) -> jax.Array:
+def forward_linear(params: dict[str, jax.Array], X: jax.Array) -> jax.Array:
+    weights = params["weights"]
+    bias = params["bias"]
+    out = X @ weights.T + bias
+
+    return out
+
+
+def forward_placeholder(X: jax.Array) -> jax.Array:
     return X
 
 
 @jax.jit(static_argnames=("p",))
-def dropout_forward(
+def forward_dropout(
     X: jax.Array, p: float = 0.5, key: jax.Array | None = None
 ) -> jax.Array:
     if p == 0 or key is None:
@@ -50,39 +56,45 @@ def dropout_forward(
 
     to_keep = 1 - p
     mask = random.bernoulli(key, p=to_keep, shape=X.shape)  # return is a bool array
-    return jnp.where(mask, X / to_keep, 0)
+    dropped_out = jnp.where(mask, X / to_keep, 0)
+
+    return dropped_out
 
 
-def gelu_forward(X: jax.Array) -> jax.Array:
+def forward_gelu(X: jax.Array) -> jax.Array:
     # tanh approximation
-    return 0.5 * X * (1 + jnp.tanh(jnp.sqrt(2 / jnp.pi) * (X + 0.044715 * X**3)))
+    activation = (
+        0.5 * X * (1 + jnp.tanh(math.sqrt(2 / math.pi) * (X + 0.044715 * X**3)))
+    )
+
+    return activation
 
 
-def init_ffnn(
-    dims: list[int], key: jax.Array
-) -> tuple[tuple[jax.Array, jax.Array], ...]:
+def init_ffnn(dims: list[int], key: jax.Array) -> dict[str, dict[str, jax.Array]]:
     in_features = dims[:-1]
     out_features = dims[1:]
     linear_keys = random.split(key, len(in_features))
+    params = {
+        f"linear_layer_{i}": init_linear(ins, outs, linear_key)
+        for i, (ins, outs, linear_key) in enumerate(
+            zip(in_features, out_features, linear_keys)
+        )
+    }
 
-    return tuple(
-        init_linear(ins, outs, linear_key)
-        for ins, outs, linear_key in zip(in_features, out_features, linear_keys)
-    )
+    return params
 
 
 @jax.jit(static_argnames=("activations", "dropout_ps"))
-def ffnn_forward(  # do assertions for various states before calling this function
+def forward_ffnn(  # do assertions for various inputs before calling this function
+    params: dict[str, dict[str, jax.Array]],
     X: jax.Array,
-    layer_params: tuple[tuple[jax.Array, jax.Array], ...],
     activations: tuple[Callable[[jax.Array], jax.Array], ...] | None = None,
     dropout_ps: tuple[float, ...] | None = None,
     dropout_key: jax.Array | None = None,
 ) -> jax.Array:
-    num_layers = len(layer_params)
-
+    num_layers = len(params)
     if not activations:
-        activations = (placeholder_forward,) * num_layers
+        activations = (forward_placeholder,) * num_layers
     if not dropout_ps:
         dropout_ps = (0.0,) * num_layers
     if dropout_key is None:
@@ -90,99 +102,126 @@ def ffnn_forward(  # do assertions for various states before calling this functi
     else:
         dropout_keys = random.split(dropout_key, num_layers)
 
-    for params, activation_forward, p, key in zip(
-        layer_params, activations, dropout_ps, dropout_keys
+    for i, (forward_activation, p, key) in enumerate(
+        zip(activations, dropout_ps, dropout_keys)
     ):
-        X = linear_forward(X, params[0], params[1])
-        X = activation_forward(X)
-        X = dropout_forward(X, p, key)
+        X = forward_linear(params[f"linear_layer_{i}"], X)
+        X = forward_activation(X)
+        X = forward_dropout(X, p, key)
 
     return X
 
 
+# have the signatures of embedding tables differ slightly from normal layers
+# so that i don't have to do a layer of unnecessary nesting
 def init_embedding(
     num_embeddings: int, embedding_dim: int, key: jax.Array
 ) -> jax.Array:
-    return random.normal(key, shape=(num_embeddings, embedding_dim))
+    embedding_table = random.normal(key, shape=(num_embeddings, embedding_dim))
+
+    return embedding_table
 
 
-def forward_embedding(X: jax.Array, embedding_table: jax.Array) -> jax.Array:
-    return embedding_table[X]
+def forward_embedding(embedding_table: jax.Array, X: jax.Array) -> jax.Array:
+    embeddings = embedding_table[X]
+
+    return embeddings
 
 
-def init_layer_norm_1d(normalized_shape: int) -> tuple[jax.Array, jax.Array]:
+def init_layer_norm_1d(normalized_shape: int) -> dict[str, jax.Array]:
     gamma = jnp.ones(normalized_shape)
     beta = jnp.zeros(normalized_shape)
-    return gamma, beta
+    params = {"gamma": gamma, "beta": beta}
+
+    return params
 
 
 def forward_layer_norm_1d(
-    X: jax.Array, gamma: jax.Array, beta: jax.Array, eps: float = 1e-5
+    params: dict[str, jax.Array], X: jax.Array, eps: float = 1e-5
 ) -> jax.Array:
+    gamma = params["gamma"]
+    beta = params["beta"]
+
     mean = jnp.mean(X, axis=-1, keepdims=True)
     var = jnp.var(X, axis=-1, keepdims=True)
-    return (X - mean) / jnp.sqrt(var + eps) * gamma + beta
+    normalized = (X - mean) / jnp.sqrt(var + eps) * gamma + beta
+
+    return normalized
 
 
 def init_scaled_dot_product_attention(
     embedding_dim: int, head_size: int, key: jax.Array
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    bound = jnp.sqrt(6 / embedding_dim)
-    KW_key, QW_key, VW_key = random.split(key, 3)
+) -> dict[str, jax.Array]:
+    bound = math.sqrt(6 / embedding_dim)
+    key_weights_key, query_weights_key, value_weights_key = random.split(key, 3)
 
-    KW = random.uniform(
-        KW_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
+    key_weights = random.uniform(
+        key_weights_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
     )
-    QW = random.uniform(
-        QW_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
+    query_weights = random.uniform(
+        query_weights_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
     )
-    VW = random.uniform(
-        VW_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
+    value_weights = random.uniform(
+        value_weights_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
     )
+    params = {
+        "key_weights": key_weights,
+        "query_weights": query_weights,
+        "value_weights": value_weights,
+    }
 
-    return KW, QW, VW
+    return params
 
 
 # fmt: off
 @jax.jit(static_argnames=("mask",))
 def forward_scaled_dot_product_attention(
+    params: dict[str, jax.Array],
     X: jax.Array,
-    KW: jax.Array,
-    QW: jax.Array,
-    VW: jax.Array,
-    mask: bool = False,  # will only be true in decoder blocks
+    mask: bool = False  # will only be true in decoder blocks
 ) -> jax.Array:
-    K = X @ KW.T  # feature vector representing what each token contains
-    Q = X @ QW.T  # feature vector representing what each token is looking for in other tokens
-    V = X @ VW.T  # feature vector representing what each token conveys when other tokens pay attention to it
+    key_weights = params["key_weights"]
+    query_weights = params["query_weights"]
+    value_weights = params["value_weights"]
 
-    _, block_size, head_size = K.shape
-    A = Q @ K.T
-    A = A / jnp.sqrt(head_size)
+    keys = X @ key_weights.mT  # feature vector representing what each token contains
+    queries = X @ query_weights.T  # feature vector representing what each token is looking for in other tokens
+    values = X @ value_weights.T  # feature vector representing what each token conveys when other tokens pay attention to it
+
+    _, block_size, head_size = keys.shape
+    attention = queries @ keys.T
+    attention /= math.sqrt(head_size)
     if mask:  # since this would only be true in decoder blocks, i would only need truncated max_ans_len trils
-        A = jnp.where(MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, A)
-    A = jax.nn.softmax(A, axis=-1)
-    return A @ V
+        attention = jnp.where(MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, attention)
+    attention = jax.nn.softmax(attention, axis=-1)
+    attention @= values
+
+    return attention
 # fmt: on
 
 
-def forward(qns: jax.Array, ans: jax.Array, params: dict[str, Any]) -> jax.Array:
+# written for this architecture, so not portable
+def forward(params: dict[str, Any], qns: jax.Array, ans: jax.Array) -> None:
+    input_token_embedding_table = params["input_token_embedding_table"]
+    input_positional_embedding_table = params["input_positional_embedding_table"]
+
     input_token_embeddings = forward_embedding(
-        qns,
-        params["input_token_embedding"],
-    )  # shape (batch_size, max_qn_len, embedding_dim)
+        input_token_embedding_table, qns
+    )  # (batch_size, max_qn_len, embedding_dim)
     input_positional_embeddings = forward_embedding(
-        INPUT_POSITIONS,
-        params["input_positional_embedding"],
-    )  # shape (max_qn_len, embedding_dim)
+        input_positional_embedding_table, INPUT_POSITIONS
+    )  # (max_qn_len, embedding_dim)
     input_residual_stream = input_token_embeddings + input_positional_embeddings
+    print(input_residual_stream.shape)
+
+    output_token_embedding_table = params["output_token_embedding_table"]
+    output_positional_embedding_table = params["output_positional_embedding_table"]
 
     output_token_embeddings = forward_embedding(
-        ans,
-        params["output_token_embedding"],
-    )  # shape (batch_size, max_ans_len, embedding_dim)
+        output_token_embedding_table, ans
+    )  # (batch_size, max_ans_len, embedding_dim)
     output_positional_embeddings = forward_embedding(
-        OUTPUT_POSITIONS,
-        params["output_positional_embedding"],
-    )  # shape (max_ans_len, embedding_dim)
+        output_positional_embedding_table, OUTPUT_POSITIONS
+    )  # (max_ans_len, embedding_dim)
     output_residual_stream = output_token_embeddings + output_positional_embeddings
+    print(output_residual_stream.shape)
