@@ -75,7 +75,7 @@ def init_ffnn(dims: list[int], key: jax.Array) -> dict[str, dict[str, jax.Array]
     out_features = dims[1:]
     linear_keys = random.split(key, len(in_features))
     params = {
-        f"linear_layer_{i}": init_linear(ins, outs, linear_key)
+        f"linear_{i}": init_linear(ins, outs, linear_key)
         for i, (ins, outs, linear_key) in enumerate(
             zip(in_features, out_features, linear_keys)
         )
@@ -105,7 +105,7 @@ def forward_ffnn(  # do assertions for various inputs before calling this functi
     for i, (forward_activation, p, key) in enumerate(
         zip(activations, dropout_ps, dropout_keys)
     ):
-        X = forward_linear(params[f"linear_layer_{i}"], X)
+        X = forward_linear(params[f"linear_{i}"], X)
         X = forward_activation(X)
         X = forward_dropout(X, p, key)
 
@@ -177,8 +177,9 @@ def init_scaled_dot_product_attention(
 @jax.jit(static_argnames=("mask",))
 def forward_scaled_dot_product_attention(
     params: dict[str, jax.Array],
-    X: jax.Array,
-    mask: bool = False  # will only be true in decoder blocks
+    X: jax.Array,  # (batch_size, block_size, embedding_dim)
+    mask: bool = False,  # will only be true in decoder blocks
+    key: jax.Array | None = None
 ) -> jax.Array:
     key_weights = params["key_weights"]
     query_weights = params["query_weights"]
@@ -189,18 +190,67 @@ def forward_scaled_dot_product_attention(
     values = X @ value_weights.T  # feature vector representing what each token conveys when other tokens pay attention to it
 
     _, block_size, head_size = keys.shape
-    attention = queries @ keys.mT
+    attention = queries @ keys.mT  # (batch_size, block_size, block_size)
     attention /= math.sqrt(head_size)
     if mask:  # since this would only be true in decoder blocks, i would only need truncated max_ans_len trils
         attention = jnp.where(MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, attention)
     attention = jax.nn.softmax(attention, axis=-1)
-    attention @= values
+    attention = forward_dropout(attention, 0.2, key)
+    attention @= values  # (batch_size, block_size, head_size)
 
     # if there was a mask, attention before the final matmul is a representation of how much weight each token puts on itself and past tokens
     # if there wasn't a mask, attention before the final matmul is a representation of how much weight each token puts on itself and every other token in the sequence
 
     return attention
 # fmt: on
+
+
+def init_multiheaded_attention(
+    embedding_dim: int, num_heads: int, key: jax.Array
+) -> dict[str, dict[str, jax.Array]]:
+    head_key, projection_key = random.split(key, 2)
+    head_keys = random.split(head_key, num_heads)
+    head_size = embedding_dim // num_heads
+
+    # the result here is a dictionary with 3 keys, each holding an array with batch size equal to number of heads
+    attention_params = jax.vmap(
+        init_scaled_dot_product_attention, in_axes=(None, None, 0)
+    )(embedding_dim, head_size, head_keys)
+    projection_params = init_linear(embedding_dim, embedding_dim, projection_key)
+    params = {
+        "multiheaded_attention": attention_params,
+        "linear": projection_params,
+    }
+
+    return params
+
+
+@jax.jit(static_argnames=("mask",))
+def forward_multiheaded_attention(
+    params: dict[str, dict[str, jax.Array]],
+    X: jax.Array,
+    mask: bool = False,
+    key: jax.Array | None = None,
+) -> jax.Array:
+    if key is not None:
+        num_heads, _, _ = params["multiheaded_attention"]["key_weights"].shape
+        attention_dropout_key, projection_dropout_key = random.split(key, 2)
+        attention_dropout_keys = random.split(attention_dropout_key, num_heads)
+    else:
+        attention_dropout_keys, projection_dropout_key = None, None
+
+    # the return here is attention concatenated against the first axis
+    # but multiheaded attention concatenates against the last dimension, so reshape after
+    attention_out = jax.vmap(
+        forward_scaled_dot_product_attention, in_axes=(0, None, None, 0)
+    )(params["multiheaded_attention"], X, mask, attention_dropout_keys)
+    batch_size, block_size, _ = X.shape
+    attention_out = attention_out.reshape((batch_size, block_size, -1))
+
+    projection_out = forward_linear(params["linear"], attention_out)
+    projection_out = forward_dropout(projection_out, 0.2, projection_dropout_key)
+
+    return projection_out
 
 
 # written for this architecture, so not portable
