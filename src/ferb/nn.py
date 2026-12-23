@@ -481,61 +481,66 @@ def forward_decoder_block(
 def forward(
     params: dict[str, Any], qns: jax.Array, ans: jax.Array, key: jax.Array | None = None
 ) -> jax.Array:
-    input_token_embedding_table = params["input_token_embedding_table"]
-    input_positional_embedding_table = params["input_positional_embedding_table"]
-    encoder_blocks = params["encoder"]
-    layer_norm_1 = params["layer_norm_1"]
-    output_token_embedding_table = params["output_token_embedding_table"]
-    output_positional_embedding_table = params["output_positional_embedding_table"]
-    decoder_blocks = params["decoder"]
-    layer_norm_2 = params["layer_norm_2"]
-    linear = params["linear"]
+    # fmt: off
+    input_token_embedding_table_params = params["input_token_embedding_table"]
+    input_positional_embedding_table_params = params["input_positional_embedding_table"]
+    encoder_blocks_params = params["encoder"]
+    layer_norm_1_params = params["layer_norm_1"]
+    output_token_embedding_table_params = params["output_token_embedding_table"]
+    output_positional_embedding_table_params = params["output_positional_embedding_table"]
+    decoder_blocks_params = params["decoder"]
+    layer_norm_2_params = params["layer_norm_2"]
+    linear_params = params["linear"]
+    # fmt: on
 
     if key is not None:
         encoder_key, decoder_key = random.split(key, 2)
-        encoder_block_keys = random.split(encoder_key, len(encoder_blocks))
-        decoder_block_keys = random.split(decoder_key, len(decoder_blocks))
+        encoder_block_keys = random.split(encoder_key, len(encoder_blocks_params))
+        decoder_block_keys = random.split(decoder_key, len(decoder_blocks_params))
     else:
-        encoder_block_keys = (None,) * len(encoder_blocks)
-        decoder_block_keys = (None,) * len(decoder_blocks)
+        encoder_block_keys = (None,) * len(encoder_blocks_params)
+        decoder_block_keys = (None,) * len(decoder_blocks_params)
 
     input_token_embeddings = forward_embedding(
-        embedding_table=input_token_embedding_table, X=qns
+        embedding_table=input_token_embedding_table_params, X=qns
     )  # (batch_size, max_qn_len, embedding_dim)
     input_positional_embeddings = forward_embedding(
-        embedding_table=input_positional_embedding_table, X=INPUT_POSITIONS
+        embedding_table=input_positional_embedding_table_params, X=INPUT_POSITIONS
     )  # (max_qn_len, embedding_dim)
     input_residual_stream = input_token_embeddings + input_positional_embeddings
 
     for i, encoder_block_key in enumerate(encoder_block_keys):
         input_residual_stream = forward_encoder_block(
-            params=encoder_blocks[f"encoder_block_{i}"],
+            params=encoder_blocks_params[f"encoder_block_{i}"],
             X=input_residual_stream,
             key=encoder_block_key,
         )  # (batch_size, max_qn_len, embedding_dim)
 
-    encoder_out = forward_layer_norm_1d(params=layer_norm_1, X=input_residual_stream)
+    encoder_out = forward_layer_norm_1d(
+        params=layer_norm_1_params, X=input_residual_stream
+    )
 
     output_token_embeddings = forward_embedding(
-        embedding_table=output_token_embedding_table, X=ans
+        embedding_table=output_token_embedding_table_params, X=ans
     )  # (batch_size, max_ans_len, embedding_dim)
     output_positional_embeddings = forward_embedding(
-        embedding_table=output_positional_embedding_table, X=OUTPUT_POSITIONS
+        embedding_table=output_positional_embedding_table_params, X=OUTPUT_POSITIONS
     )  # (max_ans_len, embedding_dim)
     output_residual_stream = output_token_embeddings + output_positional_embeddings
 
     for i, decoder_block_key in enumerate(decoder_block_keys):
         output_residual_stream = forward_decoder_block(
-            params=decoder_blocks[f"decoder_block_{i}"],
+            params=decoder_blocks_params[f"decoder_block_{i}"],
             X=output_residual_stream,
             encoder_out=encoder_out,
             key=decoder_block_key,
         )  # (batch_size, max_ans_len, embedding_dim)
 
     decoder_out = forward_layer_norm_1d(
-        params=layer_norm_2, X=output_residual_stream
+        params=layer_norm_2_params, X=output_residual_stream
     )  # (batch_size, max_ans_len, embedding_dim)
     logits = forward_linear(
-        params=linear, X=decoder_out
+        params=linear_params, X=decoder_out
     )  # (batch_size, max_ans_len, vocab_size)
+    print(logits.shape)
     return logits
