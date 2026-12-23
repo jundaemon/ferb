@@ -119,7 +119,8 @@ def forward_ffnn(
     for i, (forward_activation, p, dropout_key) in enumerate(
         zip(activations, dropout_ps, dropout_keys)
     ):
-        X = forward_linear(params=params[f"linear_{i}"], X=X)
+        linear_params = params[f"linear_{i}"]
+        X = forward_linear(params=linear_params, X=X)
         X = forward_activation(X)
         X = forward_dropout(X=X, p=p, key=dropout_key)
     return X
@@ -146,7 +147,7 @@ def forward_embedding(embedding_table: jax.Array, X: jax.Array) -> jax.Array:
     return embeddings
 
 
-def init_layer_norm_1d(normalized_shape: int) -> dict[str, jax.Array]:
+def init_layernorm(normalized_shape: int) -> dict[str, jax.Array]:
     if normalized_shape <= 0:
         raise ValueError(
             f"normalized_shape should be more than 0, found {normalized_shape}"
@@ -157,7 +158,7 @@ def init_layer_norm_1d(normalized_shape: int) -> dict[str, jax.Array]:
     return {"gamma": gamma, "beta": beta}
 
 
-def forward_layer_norm_1d(
+def forward_layernorm(
     params: dict[str, jax.Array], X: jax.Array, eps: float = 1e-5
 ) -> jax.Array:
     if eps <= 0:
@@ -170,7 +171,7 @@ def forward_layer_norm_1d(
     return (X - mean) / jnp.sqrt(var + eps) * gamma + beta
 
 
-def init_scaled_dot_product_attention(
+def init_attention_head(
     embedding_dim: int, head_size: int, key: jax.Array
 ) -> dict[str, jax.Array]:
     if embedding_dim <= 0:
@@ -197,9 +198,10 @@ def init_scaled_dot_product_attention(
 
 
 @jax.jit(static_argnames=("mask",))
-def forward_scaled_dot_product_attention(
+def forward_attention_head(
     params: dict[str, jax.Array],
-    X: jax.Array,  # (batch_size, block_size, embedding_dim)
+    # (batch_size, block_size, embedding_dim)
+    X: jax.Array,
     encoder_out: jax.Array | None = None,
     mask: bool = False,
     key: jax.Array | None = None,
@@ -261,14 +263,14 @@ def init_multiheaded_attention(
     head_size = embedding_dim // num_heads
 
     # the result here is a dictionary with 3 keys, each holding an array with batch size equal to number of heads
-    attention_params = jax.vmap(
-        init_scaled_dot_product_attention, in_axes=(None, None, 0)
-    )(embedding_dim, head_size, head_keys)
+    attention_params = jax.vmap(init_attention_head, in_axes=(None, None, 0))(
+        embedding_dim, head_size, head_keys
+    )
     projection_params = init_linear(
         in_features=embedding_dim, out_features=embedding_dim, key=projection_key
     )
     return {
-        "multiheaded_attention": attention_params,
+        "attention_heads": attention_params,
         "linear": projection_params,
     }
 
@@ -286,8 +288,10 @@ def forward_multiheaded_attention(
             "encoder_out should only be provided to an unmasked attention block"
         )
 
+    attention_params = params["attention_heads"]
+    projection_params = params["linear"]
     if key is not None:
-        num_heads, _, _ = params["multiheaded_attention"]["key_weights"].shape
+        num_heads, _, _ = attention_params["key_weights"].shape
         attention_dropout_key, projection_dropout_key = random.split(key, 2)
         attention_dropout_keys = random.split(attention_dropout_key, num_heads)
     else:
@@ -296,23 +300,18 @@ def forward_multiheaded_attention(
     # the return here is of shape (batch_size, block_size, num_heads, head_size)
     # but multiheaded attention concatenates along the feature dimension, so i need to reshape after
     attention_out = jax.vmap(
-        forward_scaled_dot_product_attention,
+        forward_attention_head,
         in_axes=(0, None, None, None, 0),
         out_axes=2,
-    )(
-        params["multiheaded_attention"],
-        X,
-        encoder_out,
-        mask,
-        attention_dropout_keys,
-    )
+    )(attention_params, X, encoder_out, mask, attention_dropout_keys)
     batch_size, block_size, _ = X.shape
     attention_out = attention_out.reshape((batch_size, block_size, -1))
 
-    projection_out = forward_linear(params=params["linear"], X=attention_out)
+    projection_out = forward_linear(params=projection_params, X=attention_out)
     projection_out = forward_dropout(
         X=projection_out, p=DROPOUT, key=projection_dropout_key
     )
+
     return projection_out
 
 
@@ -328,8 +327,8 @@ def init_encoder_block(
             f"embedding_dim should be divisible by num_heads, found embedding_dim % num_heads = {embedding_dim % num_heads}"
         )
 
-    pre_norm_1_params = init_layer_norm_1d(normalized_shape=embedding_dim)
-    pre_norm_2_params = init_layer_norm_1d(normalized_shape=embedding_dim)
+    prenorm_1_params = init_layernorm(normalized_shape=embedding_dim)
+    prenorm_2_params = init_layernorm(normalized_shape=embedding_dim)
     multiheaded_attention_key, ffnn_key = random.split(key, 2)
     multiheaded_attention_params = init_multiheaded_attention(
         embedding_dim=embedding_dim, num_heads=num_heads, key=multiheaded_attention_key
@@ -338,9 +337,9 @@ def init_encoder_block(
         dims=[embedding_dim, 4 * embedding_dim, embedding_dim], key=ffnn_key
     )
     return {
-        "layer_norm_1": pre_norm_1_params,
+        "layernorm_1": prenorm_1_params,
         "multiheaded_attention": multiheaded_attention_params,
-        "layer_norm_2": pre_norm_2_params,
+        "layernorm_2": prenorm_2_params,
         "ffnn": ffnn_params,
     }
 
@@ -353,28 +352,30 @@ def forward_encoder_block(
     else:
         multiheaded_attention_dropout_key, ffnn_dropout_key = None, None
 
+    prenorm_1_params = params["layernorm_1"]
+    multiheaded_attention_params = params["multiheaded_attention"]
+    prenorm_2_params = params["layernorm_2"]
+    ffnn_params = params["ffnn"]
+
     residual_stream = X
-    pre_norm_1_out = forward_layer_norm_1d(
-        params=params["layer_norm_1"], X=residual_stream
-    )
+    pre_norm_1_out = forward_layernorm(params=prenorm_1_params, X=residual_stream)
     multiheaded_attention_out = forward_multiheaded_attention(
-        params=params["multiheaded_attention"],
+        params=multiheaded_attention_params,
         X=pre_norm_1_out,
         key=multiheaded_attention_dropout_key,
     )
     residual_stream += multiheaded_attention_out
 
-    pre_norm_2_out = forward_layer_norm_1d(
-        params=params["layer_norm_2"], X=residual_stream
-    )
+    pre_norm_2_out = forward_layernorm(params=prenorm_2_params, X=residual_stream)
     ffnn_out = forward_ffnn(
-        params=params["ffnn"],
+        params=ffnn_params,
         X=pre_norm_2_out,
         activations=(forward_gelu, forward_placeholder),
         dropout_ps=(0.0, DROPOUT),
         key=ffnn_dropout_key,
     )
     residual_stream += ffnn_out
+
     return residual_stream
 
 
@@ -390,33 +391,33 @@ def init_decoder_block(
             f"embedding_dim should be divisible by num_heads, found embedding_dim % num_heads = {embedding_dim % num_heads}"
         )
 
-    prenorm_1_params = init_layer_norm_1d(normalized_shape=embedding_dim)
-    prenorm_2_params = init_layer_norm_1d(normalized_shape=embedding_dim)
-    prenorm_3_params = init_layer_norm_1d(normalized_shape=embedding_dim)
+    prenorm_1_params = init_layernorm(normalized_shape=embedding_dim)
+    prenorm_2_params = init_layernorm(normalized_shape=embedding_dim)
+    prenorm_3_params = init_layernorm(normalized_shape=embedding_dim)
     (
-        multiheaded_attention_1_key,
-        multiheaded_attention_2_key,
+        masked_multiheaded_attention_key,
+        cross_attention_key,
         ffnn_key,
     ) = random.split(key, 3)
-    multiheaded_attention_1_params = init_multiheaded_attention(
+    masked_multiheaded_attention_params = init_multiheaded_attention(
         embedding_dim=embedding_dim,
         num_heads=num_heads,
-        key=multiheaded_attention_1_key,
+        key=masked_multiheaded_attention_key,
     )
-    multiheaded_attention_2_params = init_multiheaded_attention(
+    cross_attention_params = init_multiheaded_attention(
         embedding_dim=embedding_dim,
         num_heads=num_heads,
-        key=multiheaded_attention_2_key,
+        key=cross_attention_key,
     )
     ffnn_params = init_ffnn(
         dims=[embedding_dim, 4 * embedding_dim, embedding_dim], key=ffnn_key
     )
     return {
-        "layer_norm_1": prenorm_1_params,
-        "multiheaded_attention_1": multiheaded_attention_1_params,
-        "layer_norm_2": prenorm_2_params,
-        "multiheaded_attention_2": multiheaded_attention_2_params,
-        "layer_norm_3": prenorm_3_params,
+        "layernorm_1": prenorm_1_params,
+        "multiheaded_attention_1": masked_multiheaded_attention_params,
+        "layernorm_2": prenorm_2_params,
+        "multiheaded_attention_2": cross_attention_params,
+        "layernorm_3": prenorm_3_params,
         "ffnn": ffnn_params,
     }
 
@@ -424,56 +425,60 @@ def init_decoder_block(
 def forward_decoder_block(
     params: dict[str, Any],
     X: jax.Array,
-    encoder_out: jax.Array,  # should be normalized after the final encoder block
+    # should be normalized after the final encoder block
+    encoder_out: jax.Array,
     key: jax.Array | None = None,
 ) -> jax.Array:
     if key is not None:
         (
-            multiheaded_attention_1_dropout_key,
-            multiheaded_attention_2_dropout_key,
+            masked_multiheaded_attention_dropout_key,
+            cross_attention_dropout_key,
             ffnn_dropout_key,
         ) = random.split(key, 3)
     else:
         (
-            multiheaded_attention_1_dropout_key,
-            multiheaded_attention_2_dropout_key,
+            masked_multiheaded_attention_dropout_key,
+            cross_attention_dropout_key,
             ffnn_dropout_key,
         ) = None, None, None
 
+    prenorm_1_params = params["layernorm_1"]
+    masked_multiheaded_attention_params = params["multiheaded_attention_1"]
+    prenorm_2_params = params["layernorm_2"]
+    cross_attention_params = params["multiheaded_attention_2"]
+    prenorm_3_params = params["layernorm_3"]
+    ffnn_params = params["ffnn"]
+
     residual_stream = X
-    prenorm_1_out = forward_layer_norm_1d(
-        params=params["layer_norm_1"], X=residual_stream
-    )
-    multiheaded_attention_1_out = forward_multiheaded_attention(
-        params=params["multiheaded_attention_1"],
+    prenorm_1_out = forward_layernorm(params=prenorm_1_params, X=residual_stream)
+    masked_multiheaded_attention_out = forward_multiheaded_attention(
+        params=masked_multiheaded_attention_params,
         X=prenorm_1_out,
         mask=True,
-        key=multiheaded_attention_1_dropout_key,
+        key=masked_multiheaded_attention_dropout_key,
     )
-    residual_stream += multiheaded_attention_1_out
+    residual_stream += masked_multiheaded_attention_out
 
-    prenorm_2_out = forward_layer_norm_1d(
-        params=params["layer_norm_2"], X=residual_stream
-    )
-    multiheaded_attention_2_out = forward_multiheaded_attention(
-        params=params["multiheaded_attention_2"],
+    prenorm_2_out = forward_layernorm(params=prenorm_2_params, X=residual_stream)
+    cross_attention_out = forward_multiheaded_attention(
+        params=cross_attention_params,
         X=prenorm_2_out,
-        encoder_out=encoder_out,  # used to obtain keys and values in attention heads
-        key=multiheaded_attention_2_dropout_key,
+        # is used to obtain the keys and values in attention heads
+        encoder_out=encoder_out,
+        key=cross_attention_dropout_key,
     )
-    residual_stream += multiheaded_attention_2_out
+    residual_stream += cross_attention_out
 
-    prenorm_3_out = forward_layer_norm_1d(
-        params=params["layer_norm_3"], X=residual_stream
-    )
+    prenorm_3_out = forward_layernorm(params=prenorm_3_params, X=residual_stream)
     ffnn_out = forward_ffnn(
-        params=params["ffnn"],
+        params=ffnn_params,
         X=prenorm_3_out,
         activations=(forward_gelu, forward_placeholder),
         dropout_ps=(0.0, DROPOUT),
         key=ffnn_dropout_key,
     )
     residual_stream += ffnn_out
+
     return residual_stream
 
 
@@ -484,11 +489,11 @@ def forward(
     input_token_embedding_table = params["input_token_embedding_table"]
     input_positional_embedding_table = params["input_positional_embedding_table"]
     encoder_blocks_params = params["encoder"]
-    layer_norm_1_params = params["layer_norm_1"]
+    layernorm_1_params = params["layernorm_1"]
     output_token_embedding_table = params["output_token_embedding_table"]
     output_positional_embedding_table = params["output_positional_embedding_table"]
     decoder_blocks_params = params["decoder"]
-    layer_norm_2_params = params["layer_norm_2"]
+    layernorm_2_params = params["layernorm_2"]
     linear_params = params["linear"]
 
     if key is not None:
@@ -499,46 +504,48 @@ def forward(
         encoder_block_keys = (None,) * len(encoder_blocks_params)
         decoder_block_keys = (None,) * len(decoder_blocks_params)
 
+    # (batch_size, max_qn_len, embedding_dim)
     input_token_embeddings = forward_embedding(
         embedding_table=input_token_embedding_table, X=qns
-    )  # (batch_size, max_qn_len, embedding_dim)
+    )
+    # (max_qn_len, embedding_dim)
     input_positional_embeddings = forward_embedding(
         embedding_table=input_positional_embedding_table, X=INPUT_POSITIONS
-    )  # (max_qn_len, embedding_dim)
+    )
     input_residual_stream = input_token_embeddings + input_positional_embeddings
 
     for i, encoder_block_key in enumerate(encoder_block_keys):
+        # (batch_size, max_qn_len, embedding_dim)
         input_residual_stream = forward_encoder_block(
             params=encoder_blocks_params[f"encoder_block_{i}"],
             X=input_residual_stream,
             key=encoder_block_key,
-        )  # (batch_size, max_qn_len, embedding_dim)
+        )
 
-    encoder_out = forward_layer_norm_1d(
-        params=layer_norm_1_params, X=input_residual_stream
-    )
+    encoder_out = forward_layernorm(params=layernorm_1_params, X=input_residual_stream)
 
+    # (batch_size, max_ans_len, embedding_dim)
     output_token_embeddings = forward_embedding(
         embedding_table=output_token_embedding_table, X=ans
-    )  # (batch_size, max_ans_len, embedding_dim)
+    )
+    # (max_ans_len, embedding_dim)
     output_positional_embeddings = forward_embedding(
         embedding_table=output_positional_embedding_table, X=OUTPUT_POSITIONS
-    )  # (max_ans_len, embedding_dim)
+    )
     output_residual_stream = output_token_embeddings + output_positional_embeddings
 
     for i, decoder_block_key in enumerate(decoder_block_keys):
+        # (batch_size, max_ans_len, embedding_dim)
         output_residual_stream = forward_decoder_block(
             params=decoder_blocks_params[f"decoder_block_{i}"],
             X=output_residual_stream,
             encoder_out=encoder_out,
             key=decoder_block_key,
-        )  # (batch_size, max_ans_len, embedding_dim)
+        )
 
-    decoder_out = forward_layer_norm_1d(
-        params=layer_norm_2_params, X=output_residual_stream
-    )  # (batch_size, max_ans_len, embedding_dim)
-    logits = forward_linear(
-        params=linear_params, X=decoder_out
-    )  # (batch_size, max_ans_len, vocab_size)
-    print(logits.shape)
+    decoder_out = forward_layernorm(params=layernorm_2_params, X=output_residual_stream)
+
+    # (batch_size, max_ans_len, vocab_size)
+    logits = forward_linear(params=linear_params, X=decoder_out)
+
     return logits

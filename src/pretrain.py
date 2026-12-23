@@ -24,7 +24,7 @@ from ferb.nn import (
     init_decoder_block,
     init_embedding,
     init_encoder_block,
-    init_layer_norm_1d,
+    init_layernorm,
     init_linear,
 )
 from ferb.util import concat_and_shuffle_batch, load_batch_from_file
@@ -51,7 +51,7 @@ if __name__ == "__main__":
                 jax.random.split(jax.random.key(SEED), N_BLOCKS)
             )
         },
-        "layer_norm_1": init_layer_norm_1d(normalized_shape=EMBEDDING_DIM),
+        "layernorm_1": init_layernorm(normalized_shape=EMBEDDING_DIM),
         "output_token_embedding_table": init_embedding(
             num_embeddings=VOCAB_SIZE,
             embedding_dim=EMBEDDING_DIM,
@@ -72,7 +72,7 @@ if __name__ == "__main__":
                 jax.random.split(jax.random.key(SEED), N_BLOCKS)
             )
         },
-        "layer_norm_2": init_layer_norm_1d(normalized_shape=EMBEDDING_DIM),
+        "layernorm_2": init_layernorm(normalized_shape=EMBEDDING_DIM),
         "linear": init_linear(
             in_features=EMBEDDING_DIM, out_features=VOCAB_SIZE, key=jax.random.key(SEED)
         ),
@@ -113,7 +113,8 @@ if __name__ == "__main__":
                 f"ans.dtype: {ans.dtype} != np.uint8, in epoch {epoch}, batch {i}"
             )
 
-            qns = jnp.array(qns)  # uncommited data on default device
+            # uncommited data on default device
+            qns = jnp.array(qns)
             ans = jnp.array(ans)
 
             forward(params, qns, ans, jax.random.key(SEED))
