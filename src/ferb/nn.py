@@ -481,17 +481,15 @@ def forward_decoder_block(
 def forward(
     params: dict[str, Any], qns: jax.Array, ans: jax.Array, key: jax.Array | None = None
 ) -> jax.Array:
-    # fmt: off
-    input_token_embedding_table_params = params["input_token_embedding_table"]
-    input_positional_embedding_table_params = params["input_positional_embedding_table"]
+    input_token_embedding_table = params["input_token_embedding_table"]
+    input_positional_embedding_table = params["input_positional_embedding_table"]
     encoder_blocks_params = params["encoder"]
     layer_norm_1_params = params["layer_norm_1"]
-    output_token_embedding_table_params = params["output_token_embedding_table"]
-    output_positional_embedding_table_params = params["output_positional_embedding_table"]
+    output_token_embedding_table = params["output_token_embedding_table"]
+    output_positional_embedding_table = params["output_positional_embedding_table"]
     decoder_blocks_params = params["decoder"]
     layer_norm_2_params = params["layer_norm_2"]
     linear_params = params["linear"]
-    # fmt: on
 
     if key is not None:
         encoder_key, decoder_key = random.split(key, 2)
@@ -502,10 +500,10 @@ def forward(
         decoder_block_keys = (None,) * len(decoder_blocks_params)
 
     input_token_embeddings = forward_embedding(
-        embedding_table=input_token_embedding_table_params, X=qns
+        embedding_table=input_token_embedding_table, X=qns
     )  # (batch_size, max_qn_len, embedding_dim)
     input_positional_embeddings = forward_embedding(
-        embedding_table=input_positional_embedding_table_params, X=INPUT_POSITIONS
+        embedding_table=input_positional_embedding_table, X=INPUT_POSITIONS
     )  # (max_qn_len, embedding_dim)
     input_residual_stream = input_token_embeddings + input_positional_embeddings
 
@@ -521,10 +519,10 @@ def forward(
     )
 
     output_token_embeddings = forward_embedding(
-        embedding_table=output_token_embedding_table_params, X=ans
+        embedding_table=output_token_embedding_table, X=ans
     )  # (batch_size, max_ans_len, embedding_dim)
     output_positional_embeddings = forward_embedding(
-        embedding_table=output_positional_embedding_table_params, X=OUTPUT_POSITIONS
+        embedding_table=output_positional_embedding_table, X=OUTPUT_POSITIONS
     )  # (max_ans_len, embedding_dim)
     output_residual_stream = output_token_embeddings + output_positional_embeddings
 
