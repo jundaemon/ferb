@@ -14,10 +14,13 @@ PER_FILE_BATCH_SIZE = 18  # each file has 666666 pairs, so this should divide ni
 BATCH_SIZE = PER_FILE_BATCH_SIZE * 3
 SEED = 0
 
-EMBEDDING_DIM = 64
 VOCAB_SIZE = len(CHARS)
 MAX_QN_LEN = 160
 MAX_ANS_LEN = 32  # accounting for beginning and end of sequence
+EPOCHS = 5_000
+EMBEDDING_DIM = 64
+N_HEADS = 2
+N_BLOCKS = 2
 
 INPUT_POSITIONS = jnp.arange(MAX_QN_LEN, dtype=jnp.uint8)
 OUTPUT_POSITIONS = jnp.arange(MAX_ANS_LEN, dtype=jnp.uint8)
