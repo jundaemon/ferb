@@ -35,17 +35,13 @@ def init_linear(
         minval=-bias_bound,
         maxval=bias_bound,
     )
-    params = {"weights": weights, "bias": bias}
-
-    return params
+    return {"weights": weights, "bias": bias}
 
 
 def forward_linear(params: dict[str, jax.Array], X: jax.Array) -> jax.Array:
     weights = params["weights"]
     bias = params["bias"]
-    out = X @ weights.T + bias
-
-    return out
+    return X @ weights.T + bias
 
 
 def forward_placeholder(X: jax.Array) -> jax.Array:
@@ -62,23 +58,17 @@ def forward_dropout(
         )
     # key will be the sole indication of whether dropout is needed
     # i won't raise an error if p is given and but key is not
-
     if p == 0 or key is None:
         return X
+
     to_keep = 1 - p
     mask = random.bernoulli(key, p=to_keep, shape=X.shape)  # return is a bool array
-    dropped_out = jnp.where(mask, X / to_keep, 0)
-
-    return dropped_out
+    return jnp.where(mask, X / to_keep, 0)
 
 
 def forward_gelu(X: jax.Array) -> jax.Array:
     # tanh approximation
-    activation = (
-        0.5 * X * (1 + jnp.tanh(math.sqrt(2 / math.pi) * (X + 0.044715 * X**3)))
-    )
-
-    return activation
+    return 0.5 * X * (1 + jnp.tanh(math.sqrt(2 / math.pi) * (X + 0.044715 * X**3)))
 
 
 def init_ffnn(dims: list[int], key: jax.Array) -> dict[str, dict[str, jax.Array]]:
@@ -96,7 +86,6 @@ def init_ffnn(dims: list[int], key: jax.Array) -> dict[str, dict[str, jax.Array]
             zip(in_features, out_features, linear_keys)
         )
     }
-
     return params
 
 
@@ -133,7 +122,6 @@ def forward_ffnn(
         X = forward_linear(params[f"linear_{i}"], X)
         X = forward_activation(X)
         X = forward_dropout(X, p, dropout_key)
-
     return X
 
 
@@ -150,13 +138,11 @@ def init_embedding(
         raise ValueError(f"embedding_dim should be more than 0, found {embedding_dim}")
 
     embedding_table = random.normal(key, shape=(num_embeddings, embedding_dim))
-
     return embedding_table
 
 
 def forward_embedding(embedding_table: jax.Array, X: jax.Array) -> jax.Array:
     embeddings = embedding_table[X]
-
     return embeddings
 
 
@@ -168,9 +154,7 @@ def init_layer_norm_1d(normalized_shape: int) -> dict[str, jax.Array]:
 
     gamma = jnp.ones(normalized_shape)
     beta = jnp.zeros(normalized_shape)
-    params = {"gamma": gamma, "beta": beta}
-
-    return params
+    return {"gamma": gamma, "beta": beta}
 
 
 def forward_layer_norm_1d(
@@ -181,12 +165,9 @@ def forward_layer_norm_1d(
 
     gamma = params["gamma"]
     beta = params["beta"]
-
     mean = jnp.mean(X, axis=-1, keepdims=True)
     var = jnp.var(X, axis=-1, keepdims=True)
-    normalized = (X - mean) / jnp.sqrt(var + eps) * gamma + beta
-
-    return normalized
+    return (X - mean) / jnp.sqrt(var + eps) * gamma + beta
 
 
 def init_scaled_dot_product_attention(
@@ -199,7 +180,6 @@ def init_scaled_dot_product_attention(
 
     bound = math.sqrt(6 / embedding_dim)
     key_weights_key, query_weights_key, value_weights_key = random.split(key, 3)
-
     key_weights = random.uniform(
         key_weights_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
     )
@@ -209,13 +189,11 @@ def init_scaled_dot_product_attention(
     value_weights = random.uniform(
         value_weights_key, shape=(head_size, embedding_dim), minval=-bound, maxval=bound
     )
-    params = {
+    return {
         "key_weights": key_weights,
         "query_weights": query_weights,
         "value_weights": value_weights,
     }
-
-    return params
 
 
 @jax.jit(static_argnames=("mask",))
@@ -275,12 +253,10 @@ def init_multiheaded_attention(
         init_scaled_dot_product_attention, in_axes=(None, None, 0)
     )(embedding_dim, head_size, head_keys)
     projection_params = init_linear(embedding_dim, embedding_dim, projection_key)
-    params = {
+    return {
         "multiheaded_attention": attention_params,
         "linear": projection_params,
     }
-
-    return params
 
 
 @jax.jit(static_argnames=("mask",))
@@ -307,7 +283,6 @@ def forward_multiheaded_attention(
 
     projection_out = forward_linear(params["linear"], attention_out)
     projection_out = forward_dropout(projection_out, 0.2, projection_dropout_key)
-
     return projection_out
 
 
@@ -330,14 +305,12 @@ def init_encoder_block(
         embedding_dim, num_heads, multiheaded_attention_key
     )
     ffnn_params = init_ffnn([embedding_dim, 4 * embedding_dim, embedding_dim], ffnn_key)
-    params = {
+    return {
         "layer_norm_1": pre_norm_1_params,
         "multiheaded_attention": multiheaded_attention_params,
         "layer_norm_2": pre_norm_2_params,
         "ffnn": ffnn_params,
     }
-
-    return params
 
 
 def forward_encoder_block(
@@ -347,8 +320,8 @@ def forward_encoder_block(
         multiheaded_attention_dropout_key, ffnn_dropout_key = random.split(key, 2)
     else:
         multiheaded_attention_dropout_key, ffnn_dropout_key = None, None
-    residual_stream = X
 
+    residual_stream = X
     pre_norm_1_out = forward_layer_norm_1d(params["layer_norm_1"], X)
     multiheaded_attention_out = forward_multiheaded_attention(
         params["multiheaded_attention"],
@@ -366,7 +339,6 @@ def forward_encoder_block(
         ffnn_dropout_key,
     )
     residual_stream += ffnn_out
-
     return residual_stream
 
 
@@ -403,7 +375,6 @@ def forward(
             input_residual_stream,
             encoder_block_key,
         )
-
     print(input_residual_stream.shape)
 
     output_token_embeddings = forward_embedding(
