@@ -29,6 +29,9 @@ def load_batch_from_file(
     lines = batch_size * 2
     with open(path, mode="r", encoding="utf-8") as f:
         for batch in batched(f, lines):
+            if len(batch) != lines:
+                continue
+
             cleaned_batch = tuple(text.strip() for text in batch)
 
             qns = tuple(cleaned_batch[0::2])  # questions on even lines

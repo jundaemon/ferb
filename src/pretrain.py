@@ -20,13 +20,14 @@ from ferb import (
     VOCAB_SIZE,
 )
 from ferb.nn import (
-    forward,
+    forward_loss_backward,
     init_decoder_block,
     init_embedding,
     init_encoder_block,
     init_layernorm,
     init_linear,
 )
+from ferb.optim import init_moment_estimates, update_params
 from ferb.util import concat_and_shuffle_batch, load_batch_from_file
 
 if __name__ == "__main__":
@@ -58,7 +59,8 @@ if __name__ == "__main__":
             key=jax.random.key(SEED),
         ),
         "output_positional_embedding_table": init_embedding(
-            num_embeddings=MAX_ANS_LEN,
+            # account for slicing ans to obtain X y pairs
+            num_embeddings=MAX_ANS_LEN - 1,
             embedding_dim=EMBEDDING_DIM,
             key=jax.random.key(SEED),
         ),
@@ -77,6 +79,9 @@ if __name__ == "__main__":
             in_features=EMBEDDING_DIM, out_features=VOCAB_SIZE, key=jax.random.key(SEED)
         ),
     }
+
+    first_moment_estimates = init_moment_estimates(params)
+    second_moment_estimates = init_moment_estimates(params)
 
     shuffle_rng = np.random.default_rng(SEED)
     for epoch in range(EPOCHS):
@@ -100,23 +105,48 @@ if __name__ == "__main__":
                 easy_batch, medium_batch, hard_batch, rng=shuffle_rng
             )
 
-            assert qns.shape == (BATCH_SIZE, MAX_QN_LEN), (
-                f"qns.shape: {qns.shape} != {(BATCH_SIZE, MAX_QN_LEN)}, in epoch {epoch}, batch {i}",
+            desired_qn_shape = (BATCH_SIZE, MAX_QN_LEN)
+            desired_ans_shape = (BATCH_SIZE, MAX_ANS_LEN)
+            assert qns.shape == desired_qn_shape, (
+                f"qns.shape: {qns.shape} != {desired_qn_shape}, in epoch {epoch}, batch {i}",
             )
             assert qns.dtype == np.uint8, (
                 f"qns.dtype: {qns.dtype} != np.uint8, in epoch {epoch}, batch {i}"
             )
-            assert ans.shape == (BATCH_SIZE, MAX_ANS_LEN), (
-                f"ans.shape: {ans.shape} != {(BATCH_SIZE, MAX_ANS_LEN)}, in epoch {epoch}, batch {i}"
+            assert ans.shape == desired_ans_shape, (
+                f"ans.shape: {ans.shape} != {desired_ans_shape}, in epoch {epoch}, batch {i}"
             )
             assert ans.dtype == np.uint8, (
                 f"ans.dtype: {ans.dtype} != np.uint8, in epoch {epoch}, batch {i}"
             )
 
+            ans_X = ans[:, :-1]
+            ans_y = ans[:, 1:]
+
+            desired_ans_Xy_shape = (BATCH_SIZE, MAX_ANS_LEN - 1)
+            assert ans_X.shape == desired_ans_Xy_shape, (
+                f"ans_X.shape: {ans_X.shape} != {desired_ans_Xy_shape}, in epoch {epoch}, batch {i}"
+            )
+            assert ans_y.shape == desired_ans_Xy_shape, (
+                f"ans_y.shape: {ans_y.shape} != {desired_ans_Xy_shape}, in epoch {epoch}, batch {i}"
+            )
+
             # uncommited data on default device
             qns = jnp.array(qns)
-            ans = jnp.array(ans)
+            ans_X = jnp.array(ans_X)
+            ans_y = jnp.array(ans_y)
 
-            forward(params, qns, ans, jax.random.key(SEED))
-            break
-        break
+            train_loss, grads = forward_loss_backward(
+                params=params,
+                qns=qns,
+                ans_X=ans_X,
+                ans_y=ans_y,
+                key=jax.random.key(SEED),
+            )
+            params, first_moment_estimates, second_moment_estimates = update_params(
+                params=params,
+                first_moment_estimates=first_moment_estimates,
+                second_moment_estimates=second_moment_estimates,
+                grads=grads,
+                t=epoch + 1,
+            )

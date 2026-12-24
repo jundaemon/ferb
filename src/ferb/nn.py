@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from ferb import DROPOUT, INPUT_POSITIONS, MAX_ANS_LEN_TRIL, OUTPUT_POSITIONS
+from ferb import INPUT_POSITIONS, MAX_ANS_LEN_TRIL, OUTPUT_POSITIONS
 
 
 def init_linear(
@@ -237,7 +237,7 @@ def forward_attention_head(
             MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, attention
         )
     attention = jax.nn.softmax(attention, axis=-1)
-    attention = forward_dropout(X=attention, p=DROPOUT, key=key)
+    attention = forward_dropout(X=attention, p=0.1, key=key)
     attention @= values  # (batch_size, block_size, head_size)
 
     # if there was a mask, attention before the final matmul is a representation of how much weight each token puts on itself and past tokens
@@ -309,7 +309,7 @@ def forward_multiheaded_attention(
 
     projection_out = forward_linear(params=projection_params, X=attention_out)
     projection_out = forward_dropout(
-        X=projection_out, p=DROPOUT, key=projection_dropout_key
+        X=projection_out, p=0.1, key=projection_dropout_key
     )
 
     return projection_out
@@ -371,7 +371,7 @@ def forward_encoder_block(
         params=ffnn_params,
         X=pre_norm_2_out,
         activations=(forward_gelu, forward_placeholder),
-        dropout_ps=(0.0, DROPOUT),
+        dropout_ps=(0.0, 0.1),
         key=ffnn_dropout_key,
     )
     residual_stream += ffnn_out
@@ -474,7 +474,7 @@ def forward_decoder_block(
         params=ffnn_params,
         X=prenorm_3_out,
         activations=(forward_gelu, forward_placeholder),
-        dropout_ps=(0.0, DROPOUT),
+        dropout_ps=(0.0, 0.1),
         key=ffnn_dropout_key,
     )
     residual_stream += ffnn_out
@@ -483,8 +483,12 @@ def forward_decoder_block(
 
 
 # written for this architecture only, so not portable
+@jax.jit
 def forward(
-    params: dict[str, Any], qns: jax.Array, ans: jax.Array, key: jax.Array | None = None
+    params: dict[str, Any],
+    qns: jax.Array,
+    ans_X: jax.Array,
+    key: jax.Array | None = None,
 ) -> jax.Array:
     input_token_embedding_table = params["input_token_embedding_table"]
     input_positional_embedding_table = params["input_positional_embedding_table"]
@@ -524,18 +528,21 @@ def forward(
 
     encoder_out = forward_layernorm(params=layernorm_1_params, X=input_residual_stream)
 
-    # (batch_size, max_ans_len, embedding_dim)
+    # (batch_size, block_size, embedding_dim)
     output_token_embeddings = forward_embedding(
-        embedding_table=output_token_embedding_table, X=ans
+        embedding_table=output_token_embedding_table, X=ans_X
     )
-    # (max_ans_len, embedding_dim)
+    # (block_size, embedding_dim)
+    # there are certain cases where ans will not be of length max_ans_len - 1, like in token generation
+    # so i would need to truncate here
     output_positional_embeddings = forward_embedding(
-        embedding_table=output_positional_embedding_table, X=OUTPUT_POSITIONS
+        embedding_table=output_positional_embedding_table,
+        X=OUTPUT_POSITIONS[: ans_X.shape[1]],
     )
     output_residual_stream = output_token_embeddings + output_positional_embeddings
 
     for i, decoder_block_key in enumerate(decoder_block_keys):
-        # (batch_size, max_ans_len, embedding_dim)
+        # (batch_size, block_size, embedding_dim)
         output_residual_stream = forward_decoder_block(
             params=decoder_blocks_params[f"decoder_block_{i}"],
             X=output_residual_stream,
@@ -545,7 +552,52 @@ def forward(
 
     decoder_out = forward_layernorm(params=layernorm_2_params, X=output_residual_stream)
 
-    # (batch_size, max_ans_len, vocab_size)
+    # (batch_size, block_size, vocab_size)
     logits = forward_linear(params=linear_params, X=decoder_out)
 
     return logits
+
+
+# per sample and numerically stable
+def _cross_entropy_loss(logits: jax.Array, ans_y: jax.Array) -> jax.Array:
+    m = jnp.max(logits)
+    return -logits[ans_y] + m + jnp.log(jnp.sum(jnp.exp(logits - m)))
+
+
+# wrapper function to reshape before passing it to actual loss calculations
+def cross_entropy_loss(logits: jax.Array, ans_y: jax.Array) -> jax.Array:
+    batch_size, block_size, n_embeddings = logits.shape
+    reshaped_logits = logits.reshape(batch_size * block_size, n_embeddings)
+    reshaped_y = ans_y.reshape(batch_size * block_size)
+
+    loss = jax.vmap(_cross_entropy_loss)(reshaped_logits, reshaped_y)
+    return jnp.mean(loss)
+
+
+# the key maybe optional like in the case of getting validation loss, where i don't need dropout
+@jax.jit
+def forward_loss(
+    params: dict[str, Any],
+    qns: jax.Array,
+    ans_X: jax.Array,
+    ans_y: jax.Array,
+    key: jax.Array | None = None,
+) -> jax.Array:
+    logits = forward(params=params, qns=qns, ans_X=ans_X, key=key)
+    loss = cross_entropy_loss(logits=logits, ans_y=ans_y)
+    return loss
+
+
+# the key here is not optional since i'll only be calling this during training loops, where dropout is necessary
+@jax.jit
+def forward_loss_backward[T](
+    params: T,
+    qns: jax.Array,
+    ans_X: jax.Array,
+    ans_y: jax.Array,
+    key: jax.Array,
+) -> tuple[jax.Array, T]:
+    loss, grad = jax.value_and_grad(forward_loss)(
+        params, qns=qns, ans_X=ans_X, ans_y=ans_y, key=key
+    )
+    return loss, grad
