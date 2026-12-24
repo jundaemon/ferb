@@ -29,9 +29,9 @@ def update_param(
     param: jax.Array,
     first_bias_correction: jax.Array,
     second_bias_correction: jax.Array,
-    lr: float = 1e-4,
-    weight_decay: float = 1e-4,
-    eps: float = 1e-8,
+    lr: float = 1e-3,
+    weight_decay: float = 1e-2,
+    eps: float = 1e-9,
 ) -> jax.Array:
     return param - lr * (
         first_bias_correction / (jnp.sqrt(second_bias_correction) + eps)
@@ -47,9 +47,9 @@ def update_params[T](
     second_moment_estimates: T,
     grads: T,
     t: int,
-    lr: float = 1e-4,
-    weight_decay: float = 1e-4,
-    eps: float = 1e-8,
+    lr: float = 1e-3,
+    weight_decay: float = 1e-2,
+    eps: float = 1e-9,
     beta_1: float = 0.9,
     beta_2: float = 0.98,
 ) -> tuple[T, T, T]:

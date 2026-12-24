@@ -50,7 +50,7 @@ def forward_placeholder(X: jax.Array) -> jax.Array:
 
 @jax.jit(static_argnames=("p",))
 def forward_dropout(
-    X: jax.Array, p: float = 0.5, key: jax.Array | None = None
+    X: jax.Array, p: float = 0.1, key: jax.Array | None = None
 ) -> jax.Array:
     if not (0 <= p < 1):
         raise ValueError(
