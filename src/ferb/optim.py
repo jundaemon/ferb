@@ -85,3 +85,8 @@ def update_params[T](
         updated_first_moment_estimates,
         updated_second_moment_estimates,
     )
+
+
+# linear lr scheduler
+def get_lr(embedding_dim: int, t: int, warmup_steps: int = 4_000) -> float:
+    return embedding_dim**-0.5 * min(t**-0.5, t * warmup_steps**-1.5)

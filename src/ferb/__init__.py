@@ -15,7 +15,7 @@ TRAIN_EASY = "train-easy"
 TRAIN_MEDIUM = "train-medium"
 TRAIN_HARD = "train-hard"
 TOPIC = "calculus__differentiate.txt"
-PER_FILE_BATCH_SIZE = 64
+PER_FILE_BATCH_SIZE = 66  # each file has 666666 pairs, so this should divide nicely
 BATCH_SIZE = PER_FILE_BATCH_SIZE * 3
 SEED = 0
 

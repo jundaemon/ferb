@@ -27,7 +27,7 @@ from ferb.nn import (
     init_layernorm,
     init_linear,
 )
-from ferb.optim import init_moment_estimates, update_params
+from ferb.optim import get_lr, init_moment_estimates, update_params
 from ferb.util import concat_and_shuffle_batch, load_batch_from_file
 
 if __name__ == "__main__":
@@ -82,6 +82,7 @@ if __name__ == "__main__":
 
     first_moment_estimates = init_moment_estimates(params)
     second_moment_estimates = init_moment_estimates(params)
+    step_number = 1
 
     shuffle_rng = np.random.default_rng(SEED)
     for epoch in range(EPOCHS):
@@ -143,10 +144,14 @@ if __name__ == "__main__":
                 ans_y=ans_y,
                 key=jax.random.key(SEED),
             )
+
+            lr = get_lr(embedding_dim=EMBEDDING_DIM, t=step_number)
             params, first_moment_estimates, second_moment_estimates = update_params(
                 params=params,
                 first_moment_estimates=first_moment_estimates,
                 second_moment_estimates=second_moment_estimates,
                 grads=grads,
-                t=epoch + 1,
+                t=step_number,
+                lr=lr,
             )
+            step_number += 1
