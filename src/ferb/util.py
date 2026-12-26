@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from itertools import batched
 
 import numpy as np
+from matplotlib import pyplot as plt
 from numpy import random
 from numpy.typing import NDArray
 
@@ -78,3 +79,17 @@ def split_valid_test(init_path: str, valid_path: str, test_path: str) -> None:
         f.writelines(lines[:middle])
     with open(test_path, mode="w", encoding="utf-8") as f:
         f.writelines(lines[middle:])
+
+
+def plot_array(
+    path: str,
+    x: NDArray[np.int64],
+    y: NDArray[np.float32],
+    xlabel: str,
+    ylabel: str,
+) -> None:
+    plt.plot(x, y)
+    plt.xlabel(xlabel)
+    plt.ylabel(ylabel)
+    plt.savefig(path)
+    plt.close("all")

@@ -1,9 +1,12 @@
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from ferb import (
     BATCH_SIZE,
+    CHECKPOINTS,
     DATASET_DIR,
     EMBEDDING_DIM,
     EPOCHS,
@@ -16,7 +19,7 @@ from ferb import (
     N_HEADS,
     PER_FILE_BATCH_SIZE,
     PER_FILE_SAMPLE_SIZE,
-    SEED,
+    PLOTS,
     TOPIC,
     VOCAB_SIZE,
 )
@@ -31,7 +34,7 @@ from ferb.nn import (
     init_linear,
 )
 from ferb.optim import get_lr, init_moment_estimates, update_params
-from ferb.util import concat_and_shuffle_batch, load_batch_from_file
+from ferb.util import concat_and_shuffle_batch, load_batch_from_file, plot_array
 
 if __name__ == "__main__":
     (
@@ -42,8 +45,9 @@ if __name__ == "__main__":
         output_positional_embedding_table_key,
         decoder_key,
         linear_key,
-    ) = jax.random.split(jax.random.key(SEED), 7)
+    ) = jax.random.split(jax.random.key(0), 7)
 
+    # training parameters
     params = {
         "input_token_embedding_table": init_embedding(
             num_embeddings=VOCAB_SIZE,
@@ -97,12 +101,14 @@ if __name__ == "__main__":
     second_moment_estimates = init_moment_estimates(params)
     step_number = 1
 
-    train_loss_through_steps = np.empty(
+    # plot these after
+    train_loss_through_steps = np.zeros(
         PER_FILE_SAMPLE_SIZE // PER_FILE_BATCH_SIZE * EPOCHS, dtype=np.float32
     )
-    valid_loss_through_epochs = np.empty(EPOCHS, dtype=np.float32)
-    valid_accuracy_through_epochs = np.empty(EPOCHS, dtype=np.float32)
+    valid_loss_through_epochs = np.zeros(EPOCHS, dtype=np.float32)
+    valid_accuracy_through_epochs = np.zeros(EPOCHS, dtype=np.float32)
 
+    Path(CHECKPOINTS).mkdir(exist_ok=True)
     for epoch in range(EPOCHS):
         shuffle_rng = np.random.default_rng(epoch)
         for easy_batch, medium_batch, hard_batch in zip(
@@ -206,3 +212,26 @@ if __name__ == "__main__":
 
         print(f"epoch {epoch}, valid loss = {valid_loss_through_epochs[epoch]}")
         print(f"epoch {epoch}, valid accuracy = {valid_accuracy_through_epochs[epoch]}")
+
+    Path(PLOTS).mkdir(exist_ok=True)
+    plot_array(
+        f"{PLOTS}/train_loss.png",
+        np.arange(1, len(train_loss_through_steps) + 1, dtype=np.int64),
+        train_loss_through_steps,
+        "time steps",
+        "train loss",
+    )
+    plot_array(
+        f"{PLOTS}/valid_loss.png",
+        np.arange(1, len(valid_loss_through_epochs) + 1, dtype=np.int64),
+        valid_loss_through_epochs,
+        "epochs",
+        "valid loss",
+    )
+    plot_array(
+        f"{PLOTS}/valid_accuracy.png",
+        np.arange(1, len(valid_accuracy_through_epochs) + 1, dtype=np.int64),
+        valid_accuracy_through_epochs,
+        "epochs",
+        "valid accuracy",
+    )

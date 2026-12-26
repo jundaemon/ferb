@@ -12,11 +12,11 @@ EOS_I = STOI["<EOS>"]
 
 DATASET_DIR = "mathematics_dataset-v1.0"
 TOPIC = "calculus__differentiate.txt"
+PLOTS = "plots"
+CHECKPOINTS = "checkpoints"
 PER_FILE_SAMPLE_SIZE = 666_666
 PER_FILE_BATCH_SIZE = 66  # each file has 666666 pairs, so this should divide nicely
 BATCH_SIZE = PER_FILE_BATCH_SIZE * 3
-SEED = 0
-
 EVAL_SAMPLE_SIZE = 5_000
 EVAL_BATCH_SIZE = 200
 EVAL_STEPS = EVAL_SAMPLE_SIZE // EVAL_BATCH_SIZE
