@@ -20,8 +20,10 @@ def update_second_moment_estimate(
     return beta_2 * moment_estimate + (1 - beta_2) * grad**2
 
 
-def bias_correction(moment_estimate: jax.Array, beta: float, t: int) -> jax.Array:
-    return moment_estimate / (1 - beta**t)
+def bias_correction(
+    moment_estimate: jax.Array, beta: float, step_number: int
+) -> jax.Array:
+    return moment_estimate / (1 - beta**step_number)
 
 
 # AdamW update step
@@ -46,7 +48,7 @@ def update_params[T](
     first_moment_estimates: T,
     second_moment_estimates: T,
     grads: T,
-    t: int,
+    step_number: int,
     lr: float = 1e-3,
     weight_decay: float = 1e-2,
     eps: float = 1e-9,
@@ -66,11 +68,11 @@ def update_params[T](
         grads,
     )
     first_bias_corrections = jax.tree.map(
-        functools.partial(bias_correction, beta=beta_1, t=t),
+        functools.partial(bias_correction, beta=beta_1, step_number=step_number),
         updated_first_moment_estimates,
     )
     second_bias_corrections = jax.tree.map(
-        functools.partial(bias_correction, beta=beta_2, t=t),
+        functools.partial(bias_correction, beta=beta_2, step_number=step_number),
         updated_second_moment_estimates,
     )
     updated_params = jax.tree.map(
@@ -88,5 +90,7 @@ def update_params[T](
 
 
 # linear lr scheduler
-def get_lr(embedding_dim: int, t: int, warmup_steps: int = 4_000) -> float:
-    return embedding_dim**-0.5 * min(t**-0.5, t * warmup_steps**-1.5)
+def get_lr(embedding_dim: int, step_number: int, warmup_steps: int = 4_000) -> float:
+    return embedding_dim**-0.5 * min(
+        step_number**-0.5, step_number * warmup_steps**-1.5
+    )

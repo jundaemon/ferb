@@ -202,6 +202,7 @@ def forward_attention_head(
     params: dict[str, jax.Array],
     # (batch_size, block_size, embedding_dim)
     X: jax.Array,
+    pad_mask: jax.Array,
     encoder_out: jax.Array | None = None,
     mask: bool = False,
     key: jax.Array | None = None,
@@ -236,6 +237,8 @@ def forward_attention_head(
         attention = jnp.where(
             MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, attention
         )
+    # masking out positions where there was padding, pad id is 0, so i can do this
+    attention = jnp.where(pad_mask[:, None, :] == 0, -jnp.inf, attention)
     attention = jax.nn.softmax(attention, axis=-1)
     attention = forward_dropout(X=attention, p=0.1, key=key)
     attention @= values  # (batch_size, block_size, head_size)
@@ -279,6 +282,7 @@ def init_multiheaded_attention(
 def forward_multiheaded_attention(
     params: dict[str, dict[str, jax.Array]],
     X: jax.Array,
+    pad_mask: jax.Array,
     encoder_out: jax.Array | None = None,
     mask: bool = False,
     key: jax.Array | None = None,
@@ -301,9 +305,9 @@ def forward_multiheaded_attention(
     # but multiheaded attention concatenates along the feature dimension, so i need to reshape after
     attention_out = jax.vmap(
         forward_attention_head,
-        in_axes=(0, None, None, None, 0),
+        in_axes=(0, None, None, None, None, 0),
         out_axes=2,
-    )(attention_params, X, encoder_out, mask, attention_dropout_keys)
+    )(attention_params, X, pad_mask, encoder_out, mask, attention_dropout_keys)
     batch_size, block_size, _ = X.shape
     attention_out = attention_out.reshape((batch_size, block_size, -1))
 
@@ -345,7 +349,10 @@ def init_encoder_block(
 
 
 def forward_encoder_block(
-    params: dict[str, Any], X: jax.Array, key: jax.Array | None = None
+    params: dict[str, Any],
+    X: jax.Array,
+    qns_pad_mask: jax.Array,
+    key: jax.Array | None = None,
 ) -> jax.Array:
     if key is not None:
         multiheaded_attention_dropout_key, ffnn_dropout_key = random.split(key, 2)
@@ -362,6 +369,7 @@ def forward_encoder_block(
     multiheaded_attention_out = forward_multiheaded_attention(
         params=multiheaded_attention_params,
         X=pre_norm_1_out,
+        pad_mask=qns_pad_mask,
         key=multiheaded_attention_dropout_key,
     )
     residual_stream += multiheaded_attention_out
@@ -425,6 +433,8 @@ def init_decoder_block(
 def forward_decoder_block(
     params: dict[str, Any],
     X: jax.Array,
+    qns_pad_mask: jax.Array,
+    ans_X_pad_mask: jax.Array,
     # should be normalized after the final encoder block
     encoder_out: jax.Array,
     key: jax.Array | None = None,
@@ -454,6 +464,7 @@ def forward_decoder_block(
     masked_multiheaded_attention_out = forward_multiheaded_attention(
         params=masked_multiheaded_attention_params,
         X=prenorm_1_out,
+        pad_mask=ans_X_pad_mask,
         mask=True,
         key=masked_multiheaded_attention_dropout_key,
     )
@@ -463,6 +474,7 @@ def forward_decoder_block(
     cross_attention_out = forward_multiheaded_attention(
         params=cross_attention_params,
         X=prenorm_2_out,
+        pad_mask=qns_pad_mask,
         # is used to obtain the keys and values in attention heads
         encoder_out=encoder_out,
         key=cross_attention_dropout_key,
@@ -523,6 +535,7 @@ def forward(
         input_residual_stream = forward_encoder_block(
             params=encoder_blocks_params[f"encoder_block_{i}"],
             X=input_residual_stream,
+            qns_pad_mask=qns,
             key=encoder_block_key,
         )
 
@@ -546,6 +559,8 @@ def forward(
         output_residual_stream = forward_decoder_block(
             params=decoder_blocks_params[f"decoder_block_{i}"],
             X=output_residual_stream,
+            qns_pad_mask=qns,
+            ans_X_pad_mask=ans_X,
             encoder_out=encoder_out,
             key=decoder_block_key,
         )
@@ -567,11 +582,13 @@ def _cross_entropy_loss(logits: jax.Array, ans_y: jax.Array) -> jax.Array:
 # wrapper function to reshape before passing it to actual loss calculations
 def cross_entropy_loss(logits: jax.Array, ans_y: jax.Array) -> jax.Array:
     batch_size, block_size, n_embeddings = logits.shape
-    reshaped_logits = logits.reshape(batch_size * block_size, n_embeddings)
-    reshaped_y = ans_y.reshape(batch_size * block_size)
+    reshaped_logits = logits.reshape((batch_size * block_size, n_embeddings))
+    reshaped_y = ans_y.reshape((batch_size * block_size,))
 
     loss = jax.vmap(_cross_entropy_loss)(reshaped_logits, reshaped_y)
-    return jnp.mean(loss)
+    # ignoring padding, this can be done because padding index is 0
+    pad_mask = reshaped_y != 0
+    return jnp.sum(loss * pad_mask) / jnp.sum(pad_mask)
 
 
 # the key maybe optional like in the case of getting validation loss, where i don't need dropout

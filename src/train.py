@@ -145,13 +145,13 @@ if __name__ == "__main__":
                 key=jax.random.key(SEED),
             )
 
-            lr = get_lr(embedding_dim=EMBEDDING_DIM, t=step_number)
+            lr = get_lr(embedding_dim=EMBEDDING_DIM, step_number=step_number)
             params, first_moment_estimates, second_moment_estimates = update_params(
                 params=params,
                 first_moment_estimates=first_moment_estimates,
                 second_moment_estimates=second_moment_estimates,
                 grads=grads,
-                t=step_number,
+                step_number=step_number,
                 lr=lr,
             )
             step_number += 1
