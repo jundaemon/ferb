@@ -6,7 +6,15 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from ferb import INPUT_POSITIONS, MAX_ANS_LEN_TRIL, OUTPUT_POSITIONS
+from ferb import (
+    BOS_I,
+    EOS_I,
+    INPUT_POSITIONS,
+    MAX_ANS_LEN,
+    MAX_ANS_LEN_TRIL,
+    OUTPUT_POSITIONS,
+    PAD_I,
+)
 
 
 def init_linear(
@@ -237,8 +245,8 @@ def forward_attention_head(
         attention = jnp.where(
             MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, attention
         )
-    # masking out positions where there was padding, pad id is 0, so i can do this
-    attention = jnp.where(pad_mask[:, None, :] == 0, -jnp.inf, attention)
+    # masking out positions where there was padding
+    attention = jnp.where(pad_mask[:, None, :] == PAD_I, -jnp.inf, attention)
     attention = jax.nn.softmax(attention, axis=-1)
     attention = forward_dropout(X=attention, p=0.1, key=key)
     attention @= values  # (batch_size, block_size, head_size)
@@ -494,31 +502,19 @@ def forward_decoder_block(
     return residual_stream
 
 
-# written for this architecture only, so not portable
 @jax.jit
-def forward(
-    params: dict[str, Any],
-    qns: jax.Array,
-    ans_X: jax.Array,
-    key: jax.Array | None = None,
+def forward_encode(
+    params: dict[str, Any], qns: jax.Array, key: jax.Array | None = None
 ) -> jax.Array:
     input_token_embedding_table = params["input_token_embedding_table"]
     input_positional_embedding_table = params["input_positional_embedding_table"]
     encoder_blocks_params = params["encoder"]
     layernorm_1_params = params["layernorm_1"]
-    output_token_embedding_table = params["output_token_embedding_table"]
-    output_positional_embedding_table = params["output_positional_embedding_table"]
-    decoder_blocks_params = params["decoder"]
-    layernorm_2_params = params["layernorm_2"]
-    linear_params = params["linear"]
 
     if key is not None:
-        encoder_key, decoder_key = random.split(key, 2)
-        encoder_block_keys = random.split(encoder_key, len(encoder_blocks_params))
-        decoder_block_keys = random.split(decoder_key, len(decoder_blocks_params))
+        encoder_block_keys = random.split(key, len(encoder_blocks_params))
     else:
         encoder_block_keys = (None,) * len(encoder_blocks_params)
-        decoder_block_keys = (None,) * len(decoder_blocks_params)
 
     # (batch_size, max_qn_len, embedding_dim)
     input_token_embeddings = forward_embedding(
@@ -526,12 +522,13 @@ def forward(
     )
     # (max_qn_len, embedding_dim)
     input_positional_embeddings = forward_embedding(
-        embedding_table=input_positional_embedding_table, X=INPUT_POSITIONS
+        embedding_table=input_positional_embedding_table,
+        X=INPUT_POSITIONS[: qns.shape[1]],
     )
+    # (batch_size, max_qn_len, embedding_dim)
     input_residual_stream = input_token_embeddings + input_positional_embeddings
 
     for i, encoder_block_key in enumerate(encoder_block_keys):
-        # (batch_size, max_qn_len, embedding_dim)
         input_residual_stream = forward_encoder_block(
             params=encoder_blocks_params[f"encoder_block_{i}"],
             X=input_residual_stream,
@@ -540,6 +537,28 @@ def forward(
         )
 
     encoder_out = forward_layernorm(params=layernorm_1_params, X=input_residual_stream)
+
+    return encoder_out
+
+
+@jax.jit
+def forward_decode(
+    params: dict[str, Any],
+    qns: jax.Array,
+    ans_X: jax.Array,
+    encoder_out: jax.Array,
+    key: jax.Array | None = None,
+) -> jax.Array:
+    output_token_embedding_table = params["output_token_embedding_table"]
+    output_positional_embedding_table = params["output_positional_embedding_table"]
+    decoder_blocks_params = params["decoder"]
+    layernorm_2_params = params["layernorm_2"]
+    linear_params = params["linear"]
+
+    if key is not None:
+        decoder_block_keys = random.split(key, len(decoder_blocks_params))
+    else:
+        decoder_block_keys = (None,) * len(decoder_blocks_params)
 
     # (batch_size, block_size, embedding_dim)
     output_token_embeddings = forward_embedding(
@@ -552,10 +571,10 @@ def forward(
         embedding_table=output_positional_embedding_table,
         X=OUTPUT_POSITIONS[: ans_X.shape[1]],
     )
+    # (batch_size, block_size, embedding_dim)
     output_residual_stream = output_token_embeddings + output_positional_embeddings
 
     for i, decoder_block_key in enumerate(decoder_block_keys):
-        # (batch_size, block_size, embedding_dim)
         output_residual_stream = forward_decoder_block(
             params=decoder_blocks_params[f"decoder_block_{i}"],
             X=output_residual_stream,
@@ -566,11 +585,64 @@ def forward(
         )
 
     decoder_out = forward_layernorm(params=layernorm_2_params, X=output_residual_stream)
-
     # (batch_size, block_size, vocab_size)
     logits = forward_linear(params=linear_params, X=decoder_out)
 
     return logits
+
+
+# written for this architecture only, so not portable
+@jax.jit
+def forward(
+    params: dict[str, Any],
+    qns: jax.Array,
+    ans_X: jax.Array,
+    key: jax.Array | None = None,
+) -> jax.Array:
+    if key is not None:
+        encoder_key, decoder_key = random.split(key, 2)
+    else:
+        encoder_key, decoder_key = None, None
+
+    encoder_out = forward_encode(
+        params=params,
+        qns=qns,
+        key=encoder_key,
+    )
+    logits = forward_decode(
+        params=params,
+        qns=qns,
+        ans_X=ans_X,
+        encoder_out=encoder_out,
+        key=decoder_key,
+    )
+
+    return logits
+
+
+def generate(params: dict[str, Any], qns: jax.Array) -> jax.Array:
+    batch_size = qns.shape[0]
+    ans_X = jnp.zeros((batch_size, MAX_ANS_LEN), dtype=jnp.uint8)
+    ans_X = ans_X.at[:, 0].set(BOS_I)
+    done = jnp.zeros((batch_size,), dtype=jnp.bool)
+
+    encoder_out = forward_encode(params=params, qns=qns)
+    for i in range(MAX_ANS_LEN - 1):
+        logits = forward_decode(
+            params=params, qns=qns, ans_X=ans_X[:, :-1], encoder_out=encoder_out
+        )
+        # (batch_size,)
+        next_tokens = jnp.argmax(logits[:, i, :], axis=-1)
+        # qns which have predicted end of sequences will output pads after
+        next_tokens = jnp.where(done, PAD_I, next_tokens)
+        ans_X = ans_X.at[:, i + 1].set(next_tokens)
+
+        # | has higher precedence than ==, so brackets are required
+        done = done | (next_tokens == EOS_I)
+        if jnp.all(done):
+            break
+
+    return ans_X
 
 
 # per sample and numerically stable
@@ -587,7 +659,7 @@ def cross_entropy_loss(logits: jax.Array, ans_y: jax.Array) -> jax.Array:
 
     loss = jax.vmap(_cross_entropy_loss)(reshaped_logits, reshaped_y)
     # ignoring padding, this can be done because padding index is 0
-    pad_mask = reshaped_y != 0
+    pad_mask = reshaped_y != PAD_I
     return jnp.sum(loss * pad_mask) / jnp.sum(pad_mask)
 
 

@@ -67,3 +67,14 @@ def concat_and_shuffle_batch(
     ans_shuffled = ans_concatenated[shuffled_indices]
 
     return qns_shuffled, ans_shuffled
+
+
+def split_valid_test(init_path: str, valid_path: str, test_path: str) -> None:
+    with open(init_path, mode="r", encoding="utf-8") as f:
+        lines = f.readlines()
+    middle = len(lines) // 2
+
+    with open(valid_path, mode="w", encoding="utf-8") as f:
+        f.writelines(lines[:middle])
+    with open(test_path, mode="w", encoding="utf-8") as f:
+        f.writelines(lines[middle:])
