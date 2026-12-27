@@ -94,3 +94,8 @@ def plot_array(
     plt.ylabel(ylabel)
     plt.savefig(path)
     plt.close("all")
+
+
+def write_to_file(path: str, text: str) -> None:
+    with open(path, mode="w", encoding="utf-8") as f:
+        f.write(text)
