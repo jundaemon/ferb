@@ -1,0 +1,23 @@
+accuracy: 4995/5000
+
+questions that the model got wrong
+question: Differentiate -12336599*b**4*h**3 - 54*h**3 - 46*h**2 - 84*h + 3 wrt b.
+answer: -49346396*b**3*h**3
+generated output: -49346396*b**3*h**3 - 162*h**2
+
+question: What is the second derivative of 694*c**2*k**2*s**2*v + 109*c**2*k*s**2 + c*k*s**2 + 5*k**2*s**2*v + 1654*s**2*v wrt c?
+answer: 1388*k**2*s**2*v + 218*k*s**2
+generated output: 1388*k**2*v + 218*k*s**2
+
+question: What is the third derivative of -404*b**3*v**2*w**2 - 4*b**3*v**2 - 5*b**3*v - 11645*b**3*w**3 - 669*b**2*v**2*w**3 + b**2*v*w**2 - 6*b*v**2*w**2 - b wrt w?
+answer: -69870*b**3 - 4014*b**2*v**2
+generated output: -2424*v**2*w**2 - 24*v**2 - 30
+
+question: What is the first derivative of -5*k*l - 8*k*p**2 + k*p*z - 2*k*p - 5*k - 10*l*p**2*z - 29417*l*p*z + 2*l*p - 7*p**2 wrt z?
+answer: k*p - 10*l*p**2 - 29417*l*p
+generated output: k*p + k*p - 10*l*p**2 - 29417*
+
+question: Find the second derivative of 5373*a**2*b*d**2*f**3 - 435*a**2*b*d*f - 2*a**2*b*d + a*b**2*f**3 - 1240*a*f**3 - 178*b**2*d**2 wrt d.
+answer: 10746*a**2*b*f**3 - 356*b**2
+generated output: 10746*a**2*b*f**3 - 356*b**2*w
+

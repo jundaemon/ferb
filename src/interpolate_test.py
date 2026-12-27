@@ -15,9 +15,8 @@ from ferb.nn import generate
 from ferb.util import decode, load_batch_from_file, write_to_file
 
 if __name__ == "__main__":
-    checkpoints_dir = epath.Path(CHECKPOINTS_DIR)
-    latest_checkpoint_name = epath.Path("model_checkpoint_2")
-    params = ocp.load(checkpoints_dir / latest_checkpoint_name)
+    checkpoints_dir = epath.Path(CHECKPOINTS_DIR).resolve()
+    params = ocp.load(checkpoints_dir / "model_checkpoint_2")
 
     tril_mask = jnp.tril(jnp.ones((MAX_ANS_LEN - 1, MAX_ANS_LEN - 1), dtype=jnp.uint8))
     correct = 0

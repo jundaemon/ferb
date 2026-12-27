@@ -16,7 +16,13 @@ def encode(text: str, add_special: bool = False) -> list[int]:
 
 
 def decode(encoded: list[int]) -> str:
-    return "".join([ITOS[encoding] for encoding in encoded])
+    return "".join(
+        [
+            ITOS[encoding]
+            for encoding in encoded
+            if encoding not in (PAD_ID, BOS_ID, EOS_ID)
+        ]
+    )
 
 
 def pad(encoded: list[int], pad_to: int) -> list[int]:
