@@ -1,12 +1,12 @@
-from pathlib import Path
-
 import jax
 import jax.numpy as jnp
 import numpy as np
+import orbax.checkpoint.experimental.v1 as ocp
+from etils import epath
 
 from ferb import (
     BATCH_SIZE,
-    CHECKPOINTS,
+    CHECKPOINTS_DIR,
     DATASET_DIR,
     EMBEDDING_DIM,
     EPOCHS,
@@ -19,7 +19,7 @@ from ferb import (
     N_HEADS,
     PER_FILE_BATCH_SIZE,
     PER_FILE_SAMPLE_SIZE,
-    PLOTS,
+    PLOTS_DIR,
     TOPIC,
     VOCAB_SIZE,
 )
@@ -37,6 +37,7 @@ from ferb.optim import get_lr, init_moment_estimates, update_params
 from ferb.util import concat_and_shuffle_batch, load_batch_from_file, plot_array
 
 if __name__ == "__main__":
+    # initialize keys
     (
         input_token_embedding_table_key,
         input_positional_embedding_table_key,
@@ -47,7 +48,7 @@ if __name__ == "__main__":
         linear_key,
     ) = jax.random.split(jax.random.key(0), 7)
 
-    # training parameters
+    # initialize training parameters
     params = {
         "input_token_embedding_table": init_embedding(
             num_embeddings=VOCAB_SIZE,
@@ -97,20 +98,25 @@ if __name__ == "__main__":
         ),
     }
 
+    # initialize training needs
+    tril_mask = jnp.tril(jnp.ones((MAX_ANS_LEN - 1, MAX_ANS_LEN - 1), dtype=jnp.uint8))
     first_moment_estimates = init_moment_estimates(params)
     second_moment_estimates = init_moment_estimates(params)
-    step_number = 1
-    tril_mask = jnp.tril(jnp.ones((MAX_ANS_LEN - 1, MAX_ANS_LEN - 1), dtype=jnp.uint8))
+    step_number = 0
 
-    # plot these after
+    # initialize arrays for plotting
     train_loss_through_steps = np.zeros(
         PER_FILE_SAMPLE_SIZE // PER_FILE_BATCH_SIZE * EPOCHS, dtype=np.float32
     )
     valid_loss_through_epochs = np.zeros(EPOCHS, dtype=np.float32)
     valid_accuracy_through_epochs = np.zeros(EPOCHS, dtype=np.float32)
 
-    Path(CHECKPOINTS).mkdir(exist_ok=True)
+    # initialize checkpoint directory
+    checkpoints_dir = epath.Path(CHECKPOINTS_DIR).resolve()
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+
     for epoch in range(EPOCHS):
+        print(f"started training loop, epoch {epoch}")
         shuffle_rng = np.random.default_rng(epoch)
         for easy_batch, medium_batch, hard_batch in zip(
             load_batch_from_file(
@@ -126,6 +132,9 @@ if __name__ == "__main__":
                 batch_size=PER_FILE_BATCH_SIZE,
             ),
         ):
+            step_number += 1
+
+            # shuffle within batch
             qns, ans = concat_and_shuffle_batch(
                 easy_batch, medium_batch, hard_batch, rng=shuffle_rng
             )
@@ -140,6 +149,7 @@ if __name__ == "__main__":
             )
             assert ans.dtype == np.uint8, f"ans.dtype: {ans.dtype} != np.uint8"
 
+            # obtain features and labels
             ans_X = ans[:, :-1]
             ans_y = ans[:, 1:]
             desired_ans_Xy_shape = (BATCH_SIZE, MAX_ANS_LEN - 1)
@@ -154,6 +164,7 @@ if __name__ == "__main__":
             qns = jnp.array(qns)
             ans_X = jnp.array(ans_X)
             ans_y = jnp.array(ans_y)
+            # do the forward pass, loss calculation and backpropagation
             train_loss, grads = forward_loss_backward(
                 params=params,
                 qns=qns,
@@ -164,6 +175,7 @@ if __name__ == "__main__":
             )
             train_loss_through_steps[step_number - 1] = train_loss.item()
 
+            # getting learning rate from scheduler and updating the parameters
             lr = get_lr(embedding_dim=EMBEDDING_DIM, step_number=step_number)
             params, first_moment_estimates, second_moment_estimates = update_params(
                 params=params,
@@ -173,7 +185,26 @@ if __name__ == "__main__":
                 step_number=step_number,
                 lr=lr,
             )
-            step_number += 1
+        # fmt: off
+        print(f"finished training loop, epoch {epoch}")
+        print(f"final training loss for epoch {epoch} is {train_loss_through_steps[step_number - 1]}")
+
+        print(f"saving checkpointables, epoch {epoch}")
+        model_checkpoint_path = checkpoints_dir / f"model_checkpoint_{epoch}"
+        first_moment_estimates_checkpoint_path = checkpoints_dir / f"first_moment_estimates_checkpoint_{epoch}"
+        second_moment_estimates_checkpoint_path = checkpoints_dir / f"second_moment_estimates_checkpoint_{epoch}"
+
+        resp_1 = ocp.save_async(model_checkpoint_path, params)
+        resp_2 = ocp.save_async(first_moment_estimates_checkpoint_path, first_moment_estimates)
+        resp_3 = ocp.save_async(second_moment_estimates_checkpoint_path, second_moment_estimates)
+
+        resp_1.result()
+        resp_2.result()
+        resp_3.result()
+        print(f"finished saving checkpointables, epoch {epoch}")
+
+        print(f"starting eval loop, epoch {epoch}")
+        # fmt: on
 
         for qns, ans in load_batch_from_file(
             path=f"{DATASET_DIR}/x_valid/{TOPIC}", batch_size=EVAL_BATCH_SIZE
@@ -202,6 +233,7 @@ if __name__ == "__main__":
             qns = jnp.array(qns)
             ans_X = jnp.array(ans_X)
             ans_y = jnp.array(ans_y)
+            # do the forward pass and loss calculation
             valid_loss_through_epochs[epoch] += (
                 forward_loss(
                     params=params,
@@ -213,33 +245,39 @@ if __name__ == "__main__":
                 / EVAL_STEPS
             )
 
+            # generate answers from a single beginning of sequence token
             generated = generate(
                 params=params, qns=qns, tril_mask=tril_mask, max_tokens=MAX_ANS_LEN
             )
+            # compare generated answers to the target answers on the token level
             valid_accuracy_through_epochs[epoch] += (
                 jnp.sum(jnp.all(generated == ans, axis=-1)).item() / EVAL_SAMPLE_SIZE
             )
 
-        print(f"epoch {epoch}, valid loss = {valid_loss_through_epochs[epoch]}")
-        print(f"epoch {epoch}, valid accuracy = {valid_accuracy_through_epochs[epoch]}")
+        # fmt: off
+        print(f"finished eval loop, epoch {epoch}")
+        print(f"final valid loss for epoch {epoch} is {valid_loss_through_epochs[epoch]}")
+        print(f"final valid accuracy for epoch {epoch} is {valid_accuracy_through_epochs[epoch]}")
+        # fmt: on
 
-    Path(PLOTS).mkdir(exist_ok=True)
+    plots_dir = epath.Path(PLOTS_DIR).resolve()
+    plots_dir.mkdir(parents=True, exist_ok=True)
     plot_array(
-        f"{PLOTS}/train_loss.png",
+        plots_dir / "train_loss.png",
         np.arange(1, len(train_loss_through_steps) + 1, dtype=np.int64),
         train_loss_through_steps,
         "time steps",
         "train loss",
     )
     plot_array(
-        f"{PLOTS}/valid_loss.png",
+        plots_dir / "valid_loss.png",
         np.arange(1, len(valid_loss_through_epochs) + 1, dtype=np.int64),
         valid_loss_through_epochs,
         "epochs",
         "valid loss",
     )
     plot_array(
-        f"{PLOTS}/valid_accuracy.png",
+        plots_dir / "valid_accuracy.png",
         np.arange(1, len(valid_accuracy_through_epochs) + 1, dtype=np.int64),
         valid_accuracy_through_epochs,
         "epochs",

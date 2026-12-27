@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from itertools import batched
 
 import numpy as np
+from etils import epath
 from matplotlib import pyplot as plt
 from numpy import random
 from numpy.typing import NDArray
@@ -82,7 +83,7 @@ def split_valid_test(init_path: str, valid_path: str, test_path: str) -> None:
 
 
 def plot_array(
-    path: str,
+    path: epath.Path,
     x: NDArray[np.int64],
     y: NDArray[np.float32],
     xlabel: str,
