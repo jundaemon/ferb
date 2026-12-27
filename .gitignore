@@ -10,5 +10,4 @@ wheels/
 .venv
 
 mathematics_dataset-v1.0/
-plots/
 checkpoints/
