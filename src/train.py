@@ -100,6 +100,7 @@ if __name__ == "__main__":
     first_moment_estimates = init_moment_estimates(params)
     second_moment_estimates = init_moment_estimates(params)
     step_number = 1
+    tril_mask = jnp.tril(jnp.ones((MAX_ANS_LEN - 1, MAX_ANS_LEN - 1), dtype=jnp.uint8))
 
     # plot these after
     train_loss_through_steps = np.zeros(
@@ -158,6 +159,7 @@ if __name__ == "__main__":
                 qns=qns,
                 ans_X=ans_X,
                 ans_y=ans_y,
+                tril_mask=tril_mask,
                 key=jax.random.key(step_number),
             )
             train_loss_through_steps[step_number - 1] = train_loss.item()
@@ -201,11 +203,19 @@ if __name__ == "__main__":
             ans_X = jnp.array(ans_X)
             ans_y = jnp.array(ans_y)
             valid_loss_through_epochs[epoch] += (
-                forward_loss(params=params, qns=qns, ans_X=ans_X, ans_y=ans_y).item()
+                forward_loss(
+                    params=params,
+                    qns=qns,
+                    ans_X=ans_X,
+                    ans_y=ans_y,
+                    tril_mask=tril_mask,
+                ).item()
                 / EVAL_STEPS
             )
 
-            generated = generate(params=params, qns=qns)
+            generated = generate(
+                params=params, qns=qns, tril_mask=tril_mask, max_tokens=MAX_ANS_LEN
+            )
             valid_accuracy_through_epochs[epoch] += (
                 jnp.sum(jnp.all(generated == ans, axis=-1)).item() / EVAL_SAMPLE_SIZE
             )

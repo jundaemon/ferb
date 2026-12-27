@@ -6,12 +6,12 @@ from matplotlib import pyplot as plt
 from numpy import random
 from numpy.typing import NDArray
 
-from ferb import BOS_I, EOS_I, ITOS, MAX_ANS_LEN, MAX_QN_LEN, PAD_I, STOI
+from ferb import BOS_ID, EOS_ID, ITOS, MAX_ANS_LEN, MAX_QN_LEN, PAD_ID, STOI
 
 
 def encode(text: str, add_special: bool = False) -> list[int]:
     encoded = [STOI[char] for char in text]
-    return [BOS_I] + encoded + [EOS_I] if add_special else encoded
+    return [BOS_ID] + encoded + [EOS_ID] if add_special else encoded
 
 
 def decode(encoded: list[int]) -> str:
@@ -20,7 +20,7 @@ def decode(encoded: list[int]) -> str:
 
 def pad(encoded: list[int], pad_to: int) -> list[int]:
     to_pad = pad_to - len(encoded)
-    padded = encoded + [PAD_I for _ in range(to_pad)]
+    padded = encoded + [PAD_ID for _ in range(to_pad)]
     return padded
 
 

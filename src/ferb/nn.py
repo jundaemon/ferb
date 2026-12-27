@@ -6,16 +6,6 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from ferb import (
-    BOS_I,
-    EOS_I,
-    INPUT_POSITIONS,
-    MAX_ANS_LEN,
-    MAX_ANS_LEN_TRIL,
-    OUTPUT_POSITIONS,
-    PAD_I,
-)
-
 
 def init_linear(
     in_features: int, out_features: int, key: jax.Array
@@ -205,19 +195,17 @@ def init_attention_head(
     }
 
 
-@jax.jit(static_argnames=("mask",))
 def forward_attention_head(
     params: dict[str, jax.Array],
     # (batch_size, block_size, embedding_dim)
     X: jax.Array,
     pad_mask: jax.Array,
+    tril_mask: jax.Array | None = None,
     encoder_out: jax.Array | None = None,
-    mask: bool = False,
     key: jax.Array | None = None,
 ) -> jax.Array:
     # encoder_out should only be provided to the unmasked, second multiheaded attention block in decoder blocks
-    # thus mask cannot be true if encoder_out is provided
-    if encoder_out is not None and mask:
+    if encoder_out is not None and tril_mask is not None:
         raise ValueError(
             "encoder_out should only be provided to an unmasked attention block"
         )
@@ -240,13 +228,16 @@ def forward_attention_head(
     _, block_size, head_size = keys.shape
     attention = queries @ keys.mT  # (batch_size, block_size, block_size)
     attention /= math.sqrt(head_size)
-    # this would only be true in the first multiheaded attention block in decoder blocks
-    if mask:
+
+    # this would only run in the first multiheaded attention block in decoder blocks
+    if tril_mask is not None:
         attention = jnp.where(
-            MAX_ANS_LEN_TRIL[:block_size, :block_size] == 0, -jnp.inf, attention
+            tril_mask[:block_size, :block_size] == 0, -jnp.inf, attention
         )
-    # masking out positions where there was padding
-    attention = jnp.where(pad_mask[:, None, :] == PAD_I, -jnp.inf, attention)
+
+    # masking out positions where there's padding
+    attention = jnp.where(jnp.logical_not(pad_mask[:, None, :]), -jnp.inf, attention)
+
     attention = jax.nn.softmax(attention, axis=-1)
     attention = forward_dropout(X=attention, p=0.1, key=key)
     attention @= values  # (batch_size, block_size, head_size)
@@ -286,16 +277,15 @@ def init_multiheaded_attention(
     }
 
 
-@jax.jit(static_argnames=("mask",))
 def forward_multiheaded_attention(
     params: dict[str, dict[str, jax.Array]],
     X: jax.Array,
     pad_mask: jax.Array,
+    tril_mask: jax.Array | None = None,
     encoder_out: jax.Array | None = None,
-    mask: bool = False,
     key: jax.Array | None = None,
 ) -> jax.Array:
-    if encoder_out is not None and mask:
+    if encoder_out is not None and tril_mask is not None:
         raise ValueError(
             "encoder_out should only be provided to an unmasked attention block"
         )
@@ -315,7 +305,7 @@ def forward_multiheaded_attention(
         forward_attention_head,
         in_axes=(0, None, None, None, None, 0),
         out_axes=2,
-    )(attention_params, X, pad_mask, encoder_out, mask, attention_dropout_keys)
+    )(attention_params, X, pad_mask, tril_mask, encoder_out, attention_dropout_keys)
     batch_size, block_size, _ = X.shape
     attention_out = attention_out.reshape((batch_size, block_size, -1))
 
@@ -443,6 +433,7 @@ def forward_decoder_block(
     X: jax.Array,
     qns_pad_mask: jax.Array,
     ans_X_pad_mask: jax.Array,
+    tril_mask: jax.Array,
     # should be normalized after the final encoder block
     encoder_out: jax.Array,
     key: jax.Array | None = None,
@@ -473,7 +464,7 @@ def forward_decoder_block(
         params=masked_multiheaded_attention_params,
         X=prenorm_1_out,
         pad_mask=ans_X_pad_mask,
-        mask=True,
+        tril_mask=tril_mask,
         key=masked_multiheaded_attention_dropout_key,
     )
     residual_stream += masked_multiheaded_attention_out
@@ -523,7 +514,7 @@ def forward_encode(
     # (max_qn_len, embedding_dim)
     input_positional_embeddings = forward_embedding(
         embedding_table=input_positional_embedding_table,
-        X=INPUT_POSITIONS[: qns.shape[1]],
+        X=jnp.arange(qns.shape[1], dtype=jnp.uint8),
     )
     # (batch_size, max_qn_len, embedding_dim)
     input_residual_stream = input_token_embeddings + input_positional_embeddings
@@ -546,6 +537,7 @@ def forward_decode(
     params: dict[str, Any],
     qns: jax.Array,
     ans_X: jax.Array,
+    tril_mask: jax.Array,
     encoder_out: jax.Array,
     key: jax.Array | None = None,
 ) -> jax.Array:
@@ -569,7 +561,7 @@ def forward_decode(
     # so i would need to truncate here
     output_positional_embeddings = forward_embedding(
         embedding_table=output_positional_embedding_table,
-        X=OUTPUT_POSITIONS[: ans_X.shape[1]],
+        X=jnp.arange(ans_X.shape[1], dtype=jnp.uint8),
     )
     # (batch_size, block_size, embedding_dim)
     output_residual_stream = output_token_embeddings + output_positional_embeddings
@@ -580,6 +572,7 @@ def forward_decode(
             X=output_residual_stream,
             qns_pad_mask=qns,
             ans_X_pad_mask=ans_X,
+            tril_mask=tril_mask,
             encoder_out=encoder_out,
             key=decoder_block_key,
         )
@@ -597,6 +590,7 @@ def forward(
     params: dict[str, Any],
     qns: jax.Array,
     ans_X: jax.Array,
+    tril_mask: jax.Array,
     key: jax.Array | None = None,
 ) -> jax.Array:
     if key is not None:
@@ -613,6 +607,7 @@ def forward(
         params=params,
         qns=qns,
         ans_X=ans_X,
+        tril_mask=tril_mask,
         encoder_out=encoder_out,
         key=decoder_key,
     )
@@ -620,25 +615,37 @@ def forward(
     return logits
 
 
-def generate(params: dict[str, Any], qns: jax.Array) -> jax.Array:
+def generate(
+    params: dict[str, Any],
+    qns: jax.Array,
+    tril_mask: jax.Array,
+    max_tokens: int,
+    ids: tuple[int, int, int] = (0, 1, 2),
+) -> jax.Array:
+    pad_id, bos_id, eos_id = ids
     batch_size = qns.shape[0]
-    ans_X = jnp.zeros((batch_size, MAX_ANS_LEN), dtype=jnp.uint8)
-    ans_X = ans_X.at[:, 0].set(BOS_I)
+
+    ans_X = jnp.full((batch_size, max_tokens), pad_id, dtype=jnp.uint8)
+    ans_X = ans_X.at[:, 0].set(bos_id)
     done = jnp.zeros((batch_size,), dtype=jnp.bool)
 
     encoder_out = forward_encode(params=params, qns=qns)
-    for i in range(MAX_ANS_LEN - 1):
+    for i in range(max_tokens - 1):
         logits = forward_decode(
-            params=params, qns=qns, ans_X=ans_X[:, :-1], encoder_out=encoder_out
+            params=params,
+            qns=qns,
+            ans_X=ans_X[:, :-1],
+            tril_mask=tril_mask,
+            encoder_out=encoder_out,
         )
         # (batch_size,)
         next_tokens = jnp.argmax(logits[:, i, :], axis=-1)
         # qns which have predicted end of sequences will output pads after
-        next_tokens = jnp.where(done, PAD_I, next_tokens)
+        next_tokens = jnp.where(done, pad_id, next_tokens)
         ans_X = ans_X.at[:, i + 1].set(next_tokens)
 
         # | has higher precedence than ==, so brackets are required
-        done = done | (next_tokens == EOS_I)
+        done = done | (next_tokens == eos_id)
         if jnp.all(done):
             break
 
@@ -658,8 +665,8 @@ def cross_entropy_loss(logits: jax.Array, ans_y: jax.Array) -> jax.Array:
     reshaped_y = ans_y.reshape((batch_size * block_size,))
 
     loss = jax.vmap(_cross_entropy_loss)(reshaped_logits, reshaped_y)
-    # ignoring padding, this can be done because padding index is 0
-    pad_mask = reshaped_y != PAD_I
+    # ignoring padding
+    pad_mask = jnp.where(reshaped_y, 1, 0)
     return jnp.sum(loss * pad_mask) / jnp.sum(pad_mask)
 
 
@@ -670,9 +677,10 @@ def forward_loss(
     qns: jax.Array,
     ans_X: jax.Array,
     ans_y: jax.Array,
+    tril_mask: jax.Array,
     key: jax.Array | None = None,
 ) -> jax.Array:
-    logits = forward(params=params, qns=qns, ans_X=ans_X, key=key)
+    logits = forward(params=params, qns=qns, ans_X=ans_X, tril_mask=tril_mask, key=key)
     loss = cross_entropy_loss(logits=logits, ans_y=ans_y)
     return loss
 
@@ -684,9 +692,10 @@ def forward_loss_backward[T](
     qns: jax.Array,
     ans_X: jax.Array,
     ans_y: jax.Array,
+    tril_mask: jax.Array,
     key: jax.Array,
 ) -> tuple[jax.Array, T]:
     loss, grad = jax.value_and_grad(forward_loss)(
-        params, qns=qns, ans_X=ans_X, ans_y=ans_y, key=key
+        params, qns=qns, ans_X=ans_X, ans_y=ans_y, tril_mask=tril_mask, key=key
     )
     return loss, grad
