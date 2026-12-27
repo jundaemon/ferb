@@ -625,7 +625,7 @@ def generate(
     pad_id, bos_id, eos_id = ids
     batch_size = qns.shape[0]
 
-    ans_X = jnp.full((batch_size, max_tokens), pad_id, dtype=jnp.uint8)
+    ans_X = jnp.full((batch_size, max_tokens), pad_id, dtype=jnp.int32)
     ans_X = ans_X.at[:, 0].set(bos_id)
     done = jnp.zeros((batch_size,), dtype=jnp.bool)
 

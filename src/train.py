@@ -283,3 +283,33 @@ if __name__ == "__main__":
         "epochs",
         "valid accuracy",
     )
+
+    """
+    started training loop, epoch 0
+    finished training loop, epoch 0
+    final training loss for epoch 0 is 0.007084174081683159
+    saving checkpointables, epoch 0
+    finished saving checkpointables, epoch 0
+    starting eval loop, epoch 0
+    finished eval loop, epoch 0
+    final valid loss for epoch 0 is 0.0020329623948782682
+    final valid accuracy for epoch 0 is 0.9901999831199646
+    started training loop, epoch 1
+    finished training loop, epoch 1
+    final training loss for epoch 1 is 0.005544009618461132
+    saving checkpointables, epoch 1
+    finished saving checkpointables, epoch 1
+    starting eval loop, epoch 1
+    finished eval loop, epoch 1
+    final valid loss for epoch 1 is 0.00015191108104772866
+    final valid accuracy for epoch 1 is 0.9994001388549805
+    started training loop, epoch 2
+    finished training loop, epoch 2
+    final training loss for epoch 2 is 0.0008442297112196684
+    saving checkpointables, epoch 2
+    finished saving checkpointables, epoch 2
+    starting eval loop, epoch 2
+    finished eval loop, epoch 2
+    final valid loss for epoch 2 is 9.497501014266163e-05
+    final valid accuracy for epoch 2 is 0.9996001720428467
+    """
