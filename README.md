@@ -21,17 +21,17 @@ The architecture used can be seen below.
 
 Cross entropy loss was used to calculate the loss between the output logits and expected tokens.
 
-An AdamW optimizer was used for parameter updates with $\beta_1 = 0.9$, $\beta_2 = 0.98$ and $\lambda = 0.01$. A learning rate scheduler was used to determine the learning rate at each update step and it followed the formula:
+An AdamW optimizer was used for parameter updates with $\beta_1$ = 0.9, $\beta_2$ = 0.98 and $\lambda$ = 0.01. A learning rate scheduler was used to determine the learning rate at each update step and it followed the formula:
 
 $$
 \text{lrate} = d_{\text{model}}^{-0.5} \cdot \min(\text{step\\_num}^{-0.5}, \text{step\\_num} \cdot \text{warmup\\_steps}^{-1.5})
 $$
 
-where $\text{warmup\\_steps} = 4000$.
+where $\text{warmup\\_steps}$ = 4000.
 
 ## Regularization
 
-Dropout was employed at the final layer of every feed forward neural net, at the end of multiheaded attention blocks and right before the final matmul in attention heads, with all $p_{\text{drop}} = 0.1$.
+Dropout was employed at the final layer of every feed forward neural net, at the end of multiheaded attention blocks and right before the final matmul in attention heads, with all $p_{\text{drop}}$ = 0.1.
 
 ## Data
 
