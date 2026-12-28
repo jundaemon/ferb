@@ -178,7 +178,3 @@ uv run src/split_valid_test.py
 uv run src/train.py
 uv run src/interpolate_test.py
 ```
-
-## Final Notes
-
-This repository will no longer be maintained moving forward mostly because it's a one off repository for learning. I will definitely be using pre-existing libraries when doing deep learning work with JAX moving forward, unless I find something else interesting that I want to build from scratch.
